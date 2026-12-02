@@ -1,0 +1,705 @@
+import * as THREE from 'three';
+
+export type CharacterArchetype =
+  | 'main_leader'
+  | 'police_officer'
+  | 'politician'
+  | 'protester'
+  | 'civilian_man'
+  | 'civilian_woman'
+  | 'civilian_child';
+
+export type HumanActionMode =
+  | 'default'
+  | 'guard'
+  | 'protest_chant'
+  | 'lathi_strike'
+  | 'protest_pushback'
+  | 'hit_recoil'
+  | 'flee'
+  | 'player_fight'
+  | 'knocked_down';
+
+export interface HumanRig {
+  group: THREE.Group;
+  hipGroup: THREE.Group;
+  torsoGroup: THREE.Group;
+  leftHip: THREE.Group;
+  rightHip: THREE.Group;
+  leftKnee: THREE.Group;
+  rightKnee: THREE.Group;
+  leftShoulder: THREE.Group;
+  rightShoulder: THREE.Group;
+  leftElbow: THREE.Group;
+  rightElbow: THREE.Group;
+  headGroup: THREE.Group;
+  scarfMesh?: THREE.Mesh;
+  lathiMesh?: THREE.Mesh;
+  placardGroup?: THREE.Group;
+  archetype: CharacterArchetype;
+}
+
+export interface HumanCharacterOptions {
+  archetype?: CharacterArchetype;
+  shirtColor: string;
+  jacketColor: string;
+  trouserColor: string;
+  skinColor: string;
+  scarfColor?: string;
+  hasCap?: boolean;
+  hasGlasses?: boolean;
+  hasMustache?: boolean;
+  hasHeldLathi?: boolean;
+  hasPlacard?: boolean;
+  kurtaTexture?: THREE.Texture;
+  uniformTexture?: THREE.Texture;
+  scale?: number;
+  shadowTexture: THREE.Texture;
+}
+
+export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
+  const archetype = opts.archetype ?? 'politician';
+  const group = new THREE.Group();
+  const s = opts.scale ?? 1;
+  group.scale.setScalar(s);
+
+  const skinMat = new THREE.MeshStandardMaterial({ color: opts.skinColor, roughness: 0.68, metalness: 0.02 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: '#18181B', roughness: 0.85, metalness: 0.04 });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.25 });
+  const pupilMat = new THREE.MeshStandardMaterial({ color: '#09090B', roughness: 0.15 });
+  const metalSilverMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.2, metalness: 0.9 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.25, metalness: 0.85 });
+  const leatherBlackMat = new THREE.MeshStandardMaterial({ color: '#111318', roughness: 0.35, metalness: 0.15 });
+
+  let upperMat: THREE.MeshStandardMaterial;
+  let lowerMat: THREE.MeshStandardMaterial;
+  let trouserMat: THREE.MeshStandardMaterial;
+
+  if (archetype === 'main_leader') {
+    upperMat = new THREE.MeshStandardMaterial({
+      color: opts.kurtaTexture ? '#FFFFFF' : '#877B5B',
+      map: opts.kurtaTexture,
+      roughness: 0.84,
+      metalness: 0.03,
+    });
+    lowerMat = upperMat;
+    trouserMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.72, metalness: 0.02 });
+  } else if (archetype === 'police_officer') {
+    upperMat = new THREE.MeshStandardMaterial({
+      color: opts.uniformTexture ? '#FFFFFF' : '#141923',
+      map: opts.uniformTexture,
+      roughness: 0.68,
+      metalness: 0.08,
+    });
+    lowerMat = new THREE.MeshStandardMaterial({ color: '#0F131C', roughness: 0.72, metalness: 0.06 });
+    trouserMat = lowerMat;
+  } else {
+    upperMat = new THREE.MeshStandardMaterial({ color: opts.shirtColor, roughness: 0.78, metalness: 0.04 });
+    lowerMat = new THREE.MeshStandardMaterial({ color: opts.jacketColor, roughness: 0.65, metalness: 0.08 });
+    trouserMat = new THREE.MeshStandardMaterial({ color: opts.trouserColor, roughness: 0.8, metalness: 0.05 });
+  }
+
+  // Ground contact shadow
+  const shadowPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.05, 1.05),
+    new THREE.MeshBasicMaterial({ map: opts.shadowTexture, transparent: true, depthWrite: false, opacity: 0.7 })
+  );
+  shadowPlane.rotation.x = -Math.PI / 2;
+  shadowPlane.position.y = 0.022;
+  group.add(shadowPlane);
+
+  // Pelvis / Hip Group (y = 0.88)
+  const hipGroup = new THREE.Group();
+  hipGroup.position.y = 0.88;
+  group.add(hipGroup);
+
+  const pelvisMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.19, 0.16, 14), trouserMat);
+  pelvisMesh.castShadow = true;
+  hipGroup.add(pelvisMesh);
+
+  // Articulated 2-segment Legs (Hip -> Thigh -> Knee -> Shin -> Foot/Sandal/Boot)
+  const makeLeg = (xOffset: number) => {
+    const hipPivot = new THREE.Group();
+    hipPivot.position.set(xOffset, -0.02, 0);
+
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.28, 6, 12), trouserMat);
+    thigh.position.y = -0.21;
+    thigh.castShadow = true;
+    hipPivot.add(thigh);
+
+    const kneePivot = new THREE.Group();
+    kneePivot.position.set(0, -0.42, 0);
+    hipPivot.add(kneePivot);
+
+    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.28, 6, 12), trouserMat);
+    shin.position.y = -0.2;
+    shin.castShadow = true;
+    kneePivot.add(shin);
+
+    if (archetype === 'main_leader') {
+      // Bare ankles + authentic black leather strapped sandals (Image 3)
+      const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.04, 0.07, 10), skinMat);
+      ankle.position.y = -0.39;
+      kneePivot.add(ankle);
+
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.24), leatherBlackMat);
+      sole.position.set(0, -0.43, 0.04);
+      sole.castShadow = true;
+      kneePivot.add(sole);
+
+      const strap1 = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.035, 0.05), leatherBlackMat);
+      strap1.position.set(0, -0.405, 0.08);
+      const strap2 = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.035, 0.05), leatherBlackMat);
+      strap2.position.set(0, -0.4, 0.0);
+      kneePivot.add(strap1, strap2);
+    } else {
+      // Polished formal/tactical boots
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.075, 0.25), leatherBlackMat);
+      shoe.position.set(0, -0.41, 0.045);
+      shoe.castShadow = true;
+      kneePivot.add(shoe);
+    }
+
+    hipGroup.add(hipPivot);
+    return { hipPivot, kneePivot };
+  };
+
+  const leftLeg = makeLeg(-0.105);
+  const rightLeg = makeLeg(0.105);
+
+  // Upper Torso Group
+  const torsoGroup = new THREE.Group();
+  torsoGroup.position.set(0, 0.06, 0);
+  hipGroup.add(torsoGroup);
+
+  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.185, 0.52, 16), upperMat);
+  chest.position.y = 0.26;
+  chest.scale.set(1.12, 1, 0.78);
+  chest.castShadow = true;
+  torsoGroup.add(chest);
+
+  let scarfMesh: THREE.Mesh | undefined;
+
+  if (archetype === 'main_leader') {
+    // Long olive-khaki linen kurta skirt hanging down to knee level (Image 3)
+    const kurtaSkirt = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.235, 0.46, 16, 1, false), upperMat);
+    kurtaSkirt.position.y = -0.14;
+    kurtaSkirt.scale.set(1.08, 1, 0.8);
+    kurtaSkirt.castShadow = true;
+    torsoGroup.add(kurtaSkirt);
+
+    // Mandarin / Bandhgala collar & vertical button placket
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.105, 0.07, 14), upperMat);
+    collar.position.y = 0.535;
+    torsoGroup.add(collar);
+
+    const placket = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.22, 0.02), upperMat);
+    placket.position.set(0, 0.39, 0.165);
+    torsoGroup.add(placket);
+
+    for (let b = 0; b < 3; b++) {
+      const btn = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), brassMat);
+      btn.position.set(0, 0.47 - b * 0.065, 0.175);
+      torsoGroup.add(btn);
+    }
+
+    if (opts.scarfColor) {
+      const scarfMat = new THREE.MeshStandardMaterial({ color: opts.scarfColor, roughness: 0.6 });
+      scarfMesh = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.52, 0.27), scarfMat);
+      scarfMesh.position.set(0.14, 0.26, 0.01);
+      torsoGroup.add(scarfMesh);
+    }
+  } else if (archetype === 'police_officer') {
+    // Black tie, metallic silver badge, tactical belt, holster, baton (Image 2)
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.34, 0.02), leatherBlackMat);
+    tie.position.set(0, 0.32, 0.165);
+    torsoGroup.add(tie);
+
+    const chestBadge = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.018, 8), metalSilverMat);
+    chestBadge.rotation.x = Math.PI / 2;
+    chestBadge.position.set(0.11, 0.37, 0.165);
+    torsoGroup.add(chestBadge);
+
+    // Shoulder arm patches
+    [-0.23, 0.23].forEach((px) => {
+      const patch = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.07, 0.06), brassMat);
+      patch.position.set(px, 0.44, 0);
+      torsoGroup.add(patch);
+    });
+
+    // Tactical Leather Belt + Silver Buckle + Baton + Holster
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.075, 16), leatherBlackMat);
+    belt.position.y = 0.02;
+    belt.scale.set(1.13, 1, 0.8);
+    torsoGroup.add(belt);
+
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.065, 0.03), metalSilverMat);
+    buckle.position.set(0, 0.02, 0.165);
+    torsoGroup.add(buckle);
+
+    const holster = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.14, 0.09), leatherBlackMat);
+    holster.position.set(-0.22, -0.02, 0.02);
+    torsoGroup.add(holster);
+
+    if (!opts.hasHeldLathi) {
+      const baton = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.02, 0.024, 0.44, 10),
+        new THREE.MeshStandardMaterial({ color: '#5C3A21', roughness: 0.45 })
+      );
+      baton.position.set(0.22, -0.17, -0.02);
+      baton.rotation.x = 0.12;
+      torsoGroup.add(baton);
+    }
+  } else if (archetype === 'protester') {
+    // Casual street vest/shirt + protest headband or sash
+    if (opts.scarfColor) {
+      const sashMat = new THREE.MeshStandardMaterial({ color: opts.scarfColor, roughness: 0.65 });
+      const sash = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.46, 0.25), sashMat);
+      sash.position.set(-0.12, 0.26, 0.01);
+      torsoGroup.add(sash);
+    }
+  } else if (archetype === 'civilian_woman') {
+    // Mumbai saree / salwar-kurti silhouette with draped pallu sash
+    const sareeSkirt = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.265, 0.56, 14), upperMat);
+    sareeSkirt.position.y = -0.18;
+    sareeSkirt.scale.set(1.06, 1, 0.86);
+    sareeSkirt.castShadow = true;
+    torsoGroup.add(sareeSkirt);
+
+    const palluMat = new THREE.MeshStandardMaterial({
+      color: opts.scarfColor || opts.jacketColor,
+      roughness: 0.62,
+    });
+    const pallu = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.5, 0.25), palluMat);
+    pallu.position.set(-0.1, 0.27, 0.01);
+    pallu.rotation.z = -0.22;
+    torsoGroup.add(pallu);
+  } else if (archetype === 'civilian_child') {
+    // Child t-shirt & colorful school backpack
+    const packMat = new THREE.MeshStandardMaterial({ color: opts.jacketColor, roughness: 0.65 });
+    const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, 0.14), packMat);
+    backpack.position.set(0, 0.26, -0.18);
+    backpack.castShadow = true;
+    torsoGroup.add(backpack);
+  } else if (archetype === 'civilian_man') {
+    // Everyday Mumbai commuter shirt + optional crossbody office bag
+    const strapMat = new THREE.MeshStandardMaterial({ color: opts.jacketColor, roughness: 0.65 });
+    const bag = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.22), strapMat);
+    bag.position.set(0.22, -0.02, -0.02);
+    torsoGroup.add(bag);
+  } else {
+    // Standard Politician Nehru Jacket
+    const jacket = new THREE.Mesh(new THREE.CylinderGeometry(0.228, 0.21, 0.48, 14), lowerMat);
+    jacket.position.y = 0.24;
+    jacket.scale.set(1.13, 1, 0.8);
+    jacket.castShadow = true;
+    torsoGroup.add(jacket);
+
+    if (opts.scarfColor) {
+      const scarfMat = new THREE.MeshStandardMaterial({ color: opts.scarfColor, roughness: 0.6 });
+      scarfMesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.54, 0.28), scarfMat);
+      scarfMesh.position.set(0.13, 0.25, 0.01);
+      torsoGroup.add(scarfMesh);
+    }
+  }
+
+  // Articulated 2-Segment Arms (Shoulder -> Upper Arm -> Elbow -> Forearm -> Hand)
+  const makeArm = (xOffset: number) => {
+    const shoulderPivot = new THREE.Group();
+    shoulderPivot.position.set(xOffset, 0.46, 0);
+
+    const sleeveMat = archetype === 'main_leader' || archetype === 'police_officer' ? upperMat : upperMat;
+    const isShortSleeve = archetype === 'police_officer';
+
+    const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.2, 6, 10), sleeveMat);
+    upperArm.position.y = -0.13;
+    upperArm.castShadow = true;
+    shoulderPivot.add(upperArm);
+
+    const elbowPivot = new THREE.Group();
+    elbowPivot.position.set(0, -0.26, 0);
+    shoulderPivot.add(elbowPivot);
+
+    const forearm = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.048, 0.2, 6, 10),
+      isShortSleeve ? skinMat : sleeveMat
+    );
+    forearm.position.y = -0.13;
+    forearm.castShadow = true;
+    elbowPivot.add(forearm);
+
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 10), skinMat);
+    hand.scale.set(0.85, 1.15, 0.7);
+    hand.position.y = -0.27;
+    elbowPivot.add(hand);
+
+    torsoGroup.add(shoulderPivot);
+    return { shoulderPivot, elbowPivot, hand };
+  };
+
+  const leftArm = makeArm(-0.275);
+  const rightArm = makeArm(0.275);
+
+  let lathiMesh: THREE.Mesh | undefined;
+  if (archetype === 'police_officer' && opts.hasHeldLathi) {
+    // Full-length riot wooden lathi held in right hand for crowd control & lathi charge
+    lathiMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.022, 0.026, 0.92, 10),
+      new THREE.MeshStandardMaterial({ color: '#6B4226', roughness: 0.42 })
+    );
+    lathiMesh.rotation.x = Math.PI / 2;
+    lathiMesh.position.set(0, -0.28, 0.34);
+    lathiMesh.castShadow = true;
+    rightArm.elbowPivot.add(lathiMesh);
+  }
+
+  let placardGroup: THREE.Group | undefined;
+  if (archetype === 'protester' && opts.hasPlacard) {
+    placardGroup = new THREE.Group();
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.016, 0.016, 0.95, 8),
+      new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.65 })
+    );
+    pole.position.set(0, 0.25, 0.05);
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46, 0.32, 0.025),
+      new THREE.MeshStandardMaterial({ color: opts.scarfColor || '#FEF08A', roughness: 0.7 })
+    );
+    board.position.set(0, 0.74, 0.05);
+    const stripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.07, 0.03),
+      new THREE.MeshBasicMaterial({ color: '#DC2626' })
+    );
+    stripe.position.set(0, 0.76, 0.052);
+    placardGroup.add(pole, board, stripe);
+    placardGroup.position.set(0, -0.26, 0.06);
+    rightArm.elbowPivot.add(placardGroup);
+  }
+
+  // Detailed Head Group (Neck, Head, Ears, Nose, Eyes, Mustache, Glasses, Hair / Police Peaked Cap)
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.55, 0);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.078, 0.11, 12), skinMat);
+  neck.position.y = 0.04;
+  headGroup.add(neck);
+
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.145, 18, 16), skinMat);
+  cranium.scale.set(0.92, 1.08, 0.98);
+  cranium.position.y = 0.2;
+  cranium.castShadow = true;
+  headGroup.add(cranium);
+
+  // Ears
+  [-0.132, 0.132].forEach((ex) => {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), skinMat);
+    ear.scale.set(0.45, 1, 0.75);
+    ear.position.set(ex, 0.195, 0);
+    headGroup.add(ear);
+  });
+
+  // Nose bridge
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.055, 0.036), skinMat);
+  nose.position.set(0, 0.195, 0.142);
+  headGroup.add(nose);
+
+  // Eyes (sclera + dark iris)
+  [-0.048, 0.048].forEach((ex) => {
+    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), eyeWhiteMat);
+    sclera.scale.set(1.1, 0.75, 0.5);
+    sclera.position.set(ex, 0.22, 0.13);
+    headGroup.add(sclera);
+
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.01, 8, 8), pupilMat);
+    pupil.position.set(ex, 0.22, 0.138);
+    headGroup.add(pupil);
+
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.012, 0.015), hairMat);
+    brow.position.set(ex, 0.248, 0.134);
+    headGroup.add(brow);
+  });
+
+  // Hair cap
+  const hair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.15, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.54),
+    hairMat
+  );
+  hair.scale.set(0.94, 1.04, 1.0);
+  hair.position.set(0, 0.215, -0.01);
+  hair.rotation.x = -0.26;
+  headGroup.add(hair);
+
+  if (opts.hasMustache || archetype === 'main_leader') {
+    const stache = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.016, 0.022), hairMat);
+    stache.position.set(0, 0.152, 0.14);
+    headGroup.add(stache);
+  }
+
+  if (opts.hasGlasses || archetype === 'main_leader') {
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#1F2937', metalness: 0.85, roughness: 0.2 });
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.008, 0.012), frameMat);
+    bridge.position.set(0, 0.222, 0.148);
+    headGroup.add(bridge);
+
+    [-0.048, 0.048].forEach((gx) => {
+      const lensRim = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.036, 0.01), frameMat);
+      lensRim.position.set(gx, 0.22, 0.146);
+      headGroup.add(lensRim);
+    });
+  }
+
+  if (archetype === 'police_officer') {
+    // Authentic Peaked Officer Cap with glossy brim & gold crest (Image 2)
+    const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.142, 0.095, 16), lowerMat);
+    capCrown.position.set(0, 0.34, 0.01);
+    capCrown.castShadow = true;
+    headGroup.add(capCrown);
+
+    const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.146, 0.146, 0.04, 16), leatherBlackMat);
+    capBand.position.set(0, 0.295, 0.005);
+    headGroup.add(capBand);
+
+    const brim = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.17, 0.17, 0.014, 14, 1, false, -Math.PI * 0.45, Math.PI * 0.9),
+      leatherBlackMat
+    );
+    brim.position.set(0, 0.278, 0.05);
+    brim.rotation.x = 0.2;
+    headGroup.add(brim);
+
+    const capCrest = new THREE.Mesh(new THREE.OctahedronGeometry(0.022, 0), brassMat);
+    capCrest.position.set(0, 0.34, 0.155);
+    headGroup.add(capCrest);
+  } else if (opts.hasCap) {
+    const capMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.75 });
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 0.26), capMat);
+    cap.position.set(0, 0.35, -0.01);
+    headGroup.add(cap);
+  }
+
+  if (archetype === 'protester') {
+    const band = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.148, 0.148, 0.035, 14),
+      new THREE.MeshStandardMaterial({ color: opts.scarfColor || '#EF4444', roughness: 0.6 })
+    );
+    band.position.set(0, 0.27, 0);
+    headGroup.add(band);
+  } else if (archetype === 'civilian_woman') {
+    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), hairMat);
+    bun.position.set(0, 0.2, -0.15);
+    headGroup.add(bun);
+
+    const bindi = new THREE.Mesh(
+      new THREE.CircleGeometry(0.012, 8),
+      new THREE.MeshBasicMaterial({ color: '#DC2626' })
+    );
+    bindi.position.set(0, 0.245, 0.143);
+    headGroup.add(bindi);
+  }
+
+  torsoGroup.add(headGroup);
+
+  return {
+    group,
+    hipGroup,
+    torsoGroup,
+    leftHip: leftLeg.hipPivot,
+    rightHip: rightLeg.hipPivot,
+    leftKnee: leftLeg.kneePivot,
+    rightKnee: rightLeg.kneePivot,
+    leftShoulder: leftArm.shoulderPivot,
+    rightShoulder: rightArm.shoulderPivot,
+    leftElbow: leftArm.elbowPivot,
+    rightElbow: rightArm.elbowPivot,
+    headGroup,
+    scarfMesh,
+    lathiMesh,
+    placardGroup,
+    archetype,
+  };
+}
+
+export function animateHumanRig(
+  rig: HumanRig,
+  speedNormalized: number,
+  time: number,
+  phaseOffset = 0,
+  dt = 0.016,
+  action: boolean | HumanActionMode = false
+): void {
+  const mode: HumanActionMode =
+    typeof action === 'boolean' ? (action ? 'guard' : 'default') : action;
+  const dampFactor = 1 - Math.exp(-13 * dt);
+
+  if (mode === 'lathi_strike') {
+    // Active Police Lathi Charge Strike: dynamic lunges + overhead & diagonal wooden stick swings!
+    const strikeCycle = time * 11.5 + phaseOffset;
+    const stride = Math.sin(strikeCycle * 0.75) * 0.42;
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, stride, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -stride, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, 0.28, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, 0.25, dampFactor);
+
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.22, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, Math.sin(strikeCycle) * 0.45, dampFactor);
+    rig.hipGroup.position.y = 0.84 + Math.abs(Math.sin(strikeCycle)) * 0.04;
+
+    // Right arm swings wooden lathi sharply down and across
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(
+      rig.rightShoulder.rotation.x,
+      -1.55 + Math.sin(strikeCycle) * 1.15,
+      dampFactor
+    );
+    rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(
+      rig.rightShoulder.rotation.z,
+      -0.25 + Math.cos(strikeCycle) * 0.35,
+      dampFactor
+    );
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(
+      rig.rightElbow.rotation.x,
+      -0.45 + Math.cos(strikeCycle) * 0.55,
+      dampFactor
+    );
+    // Left arm braced defensively forward
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.95, dampFactor);
+    rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.35, dampFactor);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -1.1, dampFactor);
+    return;
+  }
+
+  if (mode === 'protest_pushback') {
+    // Protester shoving / swinging back in the scuffle before breaking
+    const scuffle = time * 10.5 + phaseOffset;
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, Math.sin(scuffle) * 0.32, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -Math.sin(scuffle) * 0.32, dampFactor);
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.16, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, Math.cos(scuffle) * 0.35, dampFactor);
+
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -1.1 + Math.sin(scuffle) * 0.65, dampFactor);
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -1.1 - Math.sin(scuffle) * 0.65, dampFactor);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.5, dampFactor);
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.5, dampFactor);
+    return;
+  }
+
+  if (mode === 'hit_recoil') {
+    // Protester struck / forced back, shielding face while stumbling backward
+    const wobble = Math.sin(time * 12 + phaseOffset);
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, -0.32, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, wobble * 0.32, dampFactor);
+    rig.hipGroup.position.y = 0.85;
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, -0.25 + wobble * 0.25, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, 0.25 - wobble * 0.25, dampFactor);
+
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -1.35, dampFactor);
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -1.35, dampFactor);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -1.25, dampFactor);
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -1.25, dampFactor);
+    return;
+  }
+
+  if (mode === 'player_fight') {
+    // Dynamic forward street punch combo
+    const punch = time * 16.0 + phaseOffset;
+    const jab = Math.sin(punch);
+    rig.hipGroup.position.y = 0.85;
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.24, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, jab * 0.55, dampFactor);
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, 0.34, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -0.34, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, 0.3, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, 0.22, dampFactor);
+
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -1.55 + jab * 0.45, dampFactor);
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, jab > 0 ? -0.2 : -1.2, dampFactor);
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -1.45 - jab * 0.45, dampFactor);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, jab < 0 ? -0.2 : -1.2, dampFactor);
+    return;
+  }
+
+  if (mode === 'knocked_down') {
+    // Citizen / Protester knocked flat onto the pavement from car impact or punch
+    rig.hipGroup.position.y = THREE.MathUtils.lerp(rig.hipGroup.position.y, 0.24, dampFactor);
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, -1.42, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, Math.sin(phaseOffset) * 0.2, dampFactor);
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, -1.35, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -1.2, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, 0.35, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, 0.55, dampFactor);
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.45, dampFactor);
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.65, dampFactor);
+    rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.65, dampFactor);
+    rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.65, dampFactor);
+    return;
+  }
+
+  if (speedNormalized > 0.06 || mode === 'flee') {
+    const effSpeed = mode === 'flee' ? Math.max(1.55, speedNormalized) : speedNormalized;
+    const strideFreq = effSpeed > 1.2 ? 11.5 : 8.5;
+    const cycle = time * strideFreq + phaseOffset;
+    const amp = Math.min(0.68, 0.48 * effSpeed);
+
+    const targetLHip = Math.sin(cycle) * amp;
+    const targetRHip = -Math.sin(cycle) * amp;
+    const targetLKnee = Math.max(0, -Math.cos(cycle)) * 0.65;
+    const targetRKnee = Math.max(0, Math.cos(cycle)) * 0.65;
+
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, targetLHip, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, targetRHip, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, targetLKnee, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, targetRKnee, dampFactor);
+
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -targetLHip * 0.72, dampFactor);
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -targetRHip * 0.72, dampFactor);
+    rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.06, dampFactor);
+    rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.06, dampFactor);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.35, dampFactor);
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.35, dampFactor);
+    rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, 0, dampFactor);
+    rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0, dampFactor);
+
+    rig.hipGroup.position.y = 0.88 + Math.abs(Math.sin(cycle)) * 0.032;
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, mode === 'flee' ? 0.18 : 0.08, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, 0, dampFactor);
+  } else {
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, 0, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, 0, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, 0, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, 0, dampFactor);
+    rig.hipGroup.position.y = 0.88 + Math.sin(time * 2.1 + phaseOffset) * 0.008;
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, 0, dampFactor);
+
+    if (mode === 'protest_chant') {
+      // Waving placard & shouting slogans rhythmically
+      const chant = Math.sin(time * 6.8 + phaseOffset);
+      rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -2.05 + chant * 0.45, dampFactor);
+      rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.25, dampFactor);
+      rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -1.6 - chant * 0.4, dampFactor);
+      rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.45, dampFactor);
+      rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.08 + chant * 0.05, dampFactor);
+    } else if (mode === 'guard') {
+      rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.48, dampFactor);
+      rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.48, dampFactor);
+      rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.22, dampFactor);
+      rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.22, dampFactor);
+      rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -1.05, dampFactor);
+      rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -1.05, dampFactor);
+      rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, -0.78, dampFactor);
+      rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0.78, dampFactor);
+    } else {
+      rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, 0.04, dampFactor);
+      rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, 0.04, dampFactor);
+      rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.08, dampFactor);
+      rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.08, dampFactor);
+      rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.18, dampFactor);
+      rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.18, dampFactor);
+      rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, 0, dampFactor);
+      rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0, dampFactor);
+    }
+
+    if (rig.archetype === 'police_officer') {
+      rig.headGroup.rotation.y = Math.sin(time * 0.9 + phaseOffset) * 0.25;
+    }
+  }
+}

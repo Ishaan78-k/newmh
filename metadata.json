@@ -1,0 +1,6 @@
+{
+  "name": "Maharashtra Rajniti 3D",
+  "description": "A complete 3D Maharashtra political party simulator featuring a playable Mumbai civic district, party headquarters, alliance negotiations, 288-seat Vidhan Sabha, 48-seat Lok Sabha, and BMC municipal elections with 20-round live vote counting, Chief Minister selection, and cabinet governance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
