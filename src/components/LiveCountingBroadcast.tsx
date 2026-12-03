@@ -212,10 +212,10 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
       : 'BRIHANMUMBAI MUNICIPAL CORPORATION (BMC)';
 
   return (
-    <div className="fixed inset-0 z-30 bg-slate-950/95 flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-[#080E1A] border border-slate-800 rounded-xl w-full max-w-[1400px] h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-30 bg-slate-950/95 flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-[#080E1A] border border-slate-800 rounded-xl w-full max-w-[1400px] h-[94dvh] sm:h-[92vh] flex flex-col shadow-2xl overflow-hidden">
         {/* BROADCAST HEADER BAR */}
-        <div className="bg-gradient-to-r from-[#881337] via-[#0F172A] to-[#0F172A] px-5 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="bg-gradient-to-r from-[#881337] via-[#0F172A] to-[#0F172A] px-4 sm:px-5 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3">
             <span className="px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] font-extrabold tracking-wider">
               {live.completed ? 'COUNTING COMPLETED' : 'LIVE'}

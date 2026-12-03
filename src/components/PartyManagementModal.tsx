@@ -253,10 +253,10 @@ export const PartyManagementModal: React.FC<PartyManagementModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 bg-slate-950/88 flex items-center justify-center p-4">
-      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-6xl h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-30 bg-slate-950/88 flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-6xl h-[94dvh] sm:h-[88vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-4 shrink-0">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3">
             <PartySymbolIcon symbolId={playerParty.symbolId} color={playerParty.primaryColor} size={36} />
             <div>
@@ -275,8 +275,8 @@ export const PartyManagementModal: React.FC<PartyManagementModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-6 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0 bg-slate-900/50">
-          <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800">
+        <div className="px-4 sm:px-6 py-2.5 sm:py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0 bg-slate-900/50">
+          <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800 overflow-x-auto max-w-full">
             {[
               { id: 'roster', label: 'Politician Database', icon: Users },
               { id: 'hierarchy', label: 'Party Appointments & Meetings', icon: UserCheck },

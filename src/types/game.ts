@@ -345,7 +345,7 @@ export interface ElectionHistoryEntry {
   summary: string;
 }
 
-export type WorldZone = 'mumbai_city' | 'party_hq_interior';
+export type WorldZone = 'mumbai_city' | 'party_hq_interior' | 'living_bungalow_interior';
 
 export interface InteractiveTargetInfo {
   id: string;
@@ -354,6 +354,8 @@ export interface InteractiveTargetInfo {
   actionType:
     | 'enter_hq'
     | 'exit_hq'
+    | 'enter_bungalow'
+    | 'exit_bungalow'
     | 'open_party'
     | 'open_alliance'
     | 'open_campaign'
@@ -363,6 +365,7 @@ export interface InteractiveTargetInfo {
     | 'open_manifesto'
     | 'open_comms'
     | 'talk_npc'
+    | 'talk_visiting_leader'
     | 'toggle_vehicle'
     | 'manage_protest';
   npcId?: string;
@@ -454,6 +457,24 @@ export interface SocialPost {
   sentiment: 'positive' | 'neutral' | 'critical';
 }
 
+export interface PartySplitRecord {
+  id: string;
+  day: number;
+  originalPartyId: string;
+  newPartyId: string;
+  newPartyName: string;
+  newPartyShortName: string;
+  rebelLeaderName: string;
+  defectedCount: number;
+  summary: string;
+}
+
+export interface VisitingLeaderState {
+  politicianId: string;
+  status: 'arriving' | 'arrived';
+  topic: string;
+}
+
 export interface GameState {
   started: boolean;
   cycleYear: number;
@@ -498,6 +519,8 @@ export interface GameState {
   socialFeed: SocialPost[];
   criminalCase: CriminalCaseState | null;
   criminalHistory: CriminalCaseState[];
+  partySplits: PartySplitRecord[];
+  visitingLeader: VisitingLeaderState | null;
   worldZone: WorldZone;
 }
 

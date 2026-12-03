@@ -1202,26 +1202,84 @@ const FIRST_NAMES_M = [
   'Prakash', 'Suresh', 'Rajesh', 'Sanjay', 'Vijay', 'Milind', 'Mahesh', 'Ravindra', 'Nitin', 'Ganesh',
   'Ashok', 'Ramesh', 'Dilip', 'Prashant', 'Amol', 'Yogesh', 'Vikram', 'Nikhil', 'Sudhir', 'Kishor',
   'Atul', 'Hemant', 'Santosh', 'Sachin', 'Omkar', 'Rohit', 'Abhijit', 'Tanaji', 'Shashikant', 'Bhausaheb',
+  'Madhukar', 'Dattatray', 'Subhash', 'Harshvardhan', 'Sandeep', 'Kiran', 'Vivek', 'Pradip', 'Balasaheb', 'Narendra',
+  'Shrikant', 'Raghav', 'Aniruddha', 'Vinayak', 'Gajanan', 'Mangesh', 'Chetan', 'Vaibhav', 'Suhas', 'Mandar',
+  'Tushar', 'Swapnil', 'Akshay', 'Siddharth', 'Rohan', 'Pranav', 'Tejas', 'Harish', 'Deepak', 'Manoj',
+  'Satish', 'Umesh', 'Girish', 'Shirish', 'Anil', 'Sunil', 'Arun', 'Mohan', 'Narayan', 'Pandurang',
+  'Sambhaji', 'Shivaji', 'Rajaram', 'Vasant', 'Sharadchandra',
 ];
 
 const FIRST_NAMES_F = [
   'Sunita', 'Priya', 'Snehal', 'Kavita', 'Archana', 'Meghna', 'Manisha', 'Pallavi', 'Shubhangi', 'Vandana',
   'Rohini', 'Rupali', 'Sujata', 'Neelam', 'Praniti', 'Madhuri', 'Anjali', 'Vaishali', 'Kalyani', 'Seema',
+  'Ashwini', 'Nandini', 'Sonali', 'Tejaswini', 'Prajakta', 'Dipali', 'Smita', 'Shilpa', 'Swati', 'Vrushali',
+  'Ujwala', 'Sangita', 'Kalpana', 'Jyoti', 'Rekha', 'Varsha', 'Shobha', 'Alka', 'Aparna', 'Chitra',
+  'Devika', 'Gauri', 'Hemlata', 'Jayashree', 'Kishori', 'Lata', 'Meenakshi', 'Nirmala', 'Padma', 'Radhika',
+  'Savita', 'Sulabha', 'Uma', 'Vidya', 'Yogita',
+];
+
+const MIDDLE_PATRONYMS = [
+  'Rao', 'Baburao', 'Ganpat', 'Vasantrao', 'Narayan', 'Ramchandra', 'Shankar', 'Dinkar', 'Keshav', 'Govind',
+  'Balkrishna', 'Madhav', 'Tukaram', 'Laxman', 'Haribhau', 'Bhimrao', 'Murlidhar', 'Vitthal', 'Yashwant', 'Sadashiv',
 ];
 
 const SURNAMES = [
   'Deshmukh', 'Patil', 'Kulkarni', 'Joshi', 'Shinde', 'Pawar', 'Jadhav', 'Sawant', 'Chavan', 'More',
   'Gawde', 'Rane', 'Bhosale', 'Gaikwad', 'Kamble', 'Salunkhe', 'Mane', 'Nikam', 'Thorat', 'Kadam',
   'Wagh', 'Kale', 'Deshpande', 'Raut', 'Naik', 'Gokhale', 'Suryavanshi', 'Jagtap', 'Bhandari', 'Mhatre',
+  'Kshirsagar', 'Ghodke', 'Dhumal', 'Kharade', 'Babar', 'Pisal', 'Mohite', 'Nimbalkar', 'Patwardhan', 'Apte',
+  'Chitale', 'Bhave', 'Tambe', 'Dhole', 'Ingale', 'Sonawane', 'Borse', 'Ahire', 'Mahajan', 'Chaudhari',
+  'Desai', 'Sardesai', 'Paranjpe', 'Phadke', 'Godbole', 'Ranade', 'Shirke', 'Mahadik', 'Tupe', 'Gunjal',
+  'Borhade', 'Khedkar', 'Thakare', 'Zambre', 'Tawde', 'Palkar', 'Korgaonkar', 'Tendulkar',
 ];
 
-function seededRandom(seed: number): () => number {
+export function seededRandom(seed: number): () => number {
   let s = seed % 2147483647;
   if (s <= 0) s += 2147483646;
   return () => {
     s = (s * 16807) % 2147483647;
     return (s - 1) / 2147483646;
   };
+}
+
+export function createUniquePoliticianName(
+  usedNames: Set<string>,
+  isFemale: boolean,
+  rand: () => number
+): string {
+  const firstPool = isFemale ? FIRST_NAMES_F : FIRST_NAMES_M;
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const fIdx = Math.floor(rand() * firstPool.length);
+    const lIdx = Math.floor(rand() * SURNAMES.length);
+    const baseName = `${firstPool[fIdx]} ${SURNAMES[lIdx]}`;
+    if (!usedNames.has(baseName)) {
+      usedNames.add(baseName);
+      return baseName;
+    }
+  }
+  for (let attempt = 0; attempt < 1500; attempt++) {
+    const fIdx = Math.floor(rand() * firstPool.length);
+    const mIdx = Math.floor(rand() * MIDDLE_PATRONYMS.length);
+    const lIdx = Math.floor(rand() * SURNAMES.length);
+    const fullName = `${firstPool[fIdx]} ${MIDDLE_PATRONYMS[mIdx]} ${SURNAMES[lIdx]}`;
+    if (!usedNames.has(fullName)) {
+      usedNames.add(fullName);
+      return fullName;
+    }
+  }
+  // Deterministic fallback guaranteed unique
+  let counter = usedNames.size + 1;
+  while (true) {
+    const f = firstPool[counter % firstPool.length];
+    const m = MIDDLE_PATRONYMS[(counter * 3) % MIDDLE_PATRONYMS.length];
+    const l = SURNAMES[(counter * 7) % SURNAMES.length];
+    const candidate = `${f} ${m} ${l} (${counter})`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+    counter++;
+  }
 }
 
 export function slugifyId(text: string): string {
@@ -1361,8 +1419,11 @@ export function generateProceduralPoliticiansForRoster(
 ): Record<string, Politician> {
   const rand = seededRandom(998877);
   const map: Record<string, Politician> = {};
+  const usedNames = new Set<string>();
+
   for (const p of existingPoliticians) {
     map[p.id] = p;
+    usedNames.add(p.fullName);
   }
 
   const skins = ['#E0B899', '#D4A373', '#C68B59', '#B87A4B'];
@@ -1380,20 +1441,17 @@ export function generateProceduralPoliticiansForRoster(
   let idx = 1;
   for (const party of Object.values(parties)) {
     if (party.isIndependentGroup) continue;
-    // Generate 14 diverse regional leaders per party so every party has a strong candidate bench
-    for (let k = 0; k < 14; k++) {
-      const dist = MAHARASHTRA_DISTRICTS[(k * 3 + idx) % MAHARASHTRA_DISTRICTS.length];
+    // Generate 36 unique district leaders per party (one for every Maharashtra district!)
+    for (let k = 0; k < 36; k++) {
+      const dist = MAHARASHTRA_DISTRICTS[(k + idx) % MAHARASHTRA_DISTRICTS.length];
       const isFemale = k % 3 === 1;
-      const fname = isFemale
-        ? FIRST_NAMES_F[(idx + k) % FIRST_NAMES_F.length]
-        : FIRST_NAMES_M[(idx + k) % FIRST_NAMES_M.length];
-      const lname = SURNAMES[(idx * 5 + k) % SURNAMES.length];
+      const fullName = createUniquePoliticianName(usedNames, isFemale, rand);
       const id = `pol_gen_${party.id}_${k}`;
       const seatName = dist.seatNames[k % dist.seatNames.length];
 
       map[id] = {
         id,
-        fullName: `${fname} ${lname}`,
+        fullName,
         avatarBg: '#1E293B',
         avatarSkin: skins[(idx + k) % skins.length],
         avatarAttire: isFemale ? 'saree' : attires[k % 2],

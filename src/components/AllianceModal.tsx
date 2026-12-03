@@ -94,10 +94,10 @@ export const AllianceModal: React.FC<AllianceModalProps> = ({ state, onUpdateSta
   };
 
   return (
-    <div className="fixed inset-0 z-30 bg-slate-950/88 flex items-center justify-center p-4">
-      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-6xl h-[86vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-30 bg-slate-950/88 flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-6xl h-[94dvh] sm:h-[86vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-4 shrink-0">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3">
             <Handshake className="w-6 h-6 text-amber-400" />
             <div>
@@ -113,7 +113,7 @@ export const AllianceModal: React.FC<AllianceModalProps> = ({ state, onUpdateSta
         </div>
 
         {/* Election System Switch */}
-        <div className="px-6 py-3 border-b border-slate-800 bg-slate-900/40 flex items-center gap-2 shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 sm:py-3 border-b border-slate-800 bg-slate-900/40 flex items-center gap-2 overflow-x-auto shrink-0">
           {(
             [
               { id: 'vidhan_sabha', label: 'Vidhan Sabha (288 Seats)' },
@@ -124,7 +124,7 @@ export const AllianceModal: React.FC<AllianceModalProps> = ({ state, onUpdateSta
             <button
               key={e.id}
               onClick={() => setElectionType(e.id)}
-              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                 electionType === e.id ? 'bg-amber-500 text-slate-950' : 'bg-slate-900 text-slate-300 hover:text-white'
               }`}
             >
@@ -134,7 +134,7 @@ export const AllianceModal: React.FC<AllianceModalProps> = ({ state, onUpdateSta
         </div>
 
         {/* Main Split Layout */}
-        <div className="flex-1 overflow-y-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
           {/* Left: Approach Parties & Active Pacts */}
           <div className="lg:col-span-5 space-y-5">
             <div>

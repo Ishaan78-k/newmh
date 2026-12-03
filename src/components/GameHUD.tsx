@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building,
@@ -8,8 +8,10 @@ import {
   Crown,
   Eye,
   Flame,
+  Gamepad2,
   Gavel,
   Handshake,
+  Home,
   Landmark,
   Mail,
   MapPin,
@@ -17,6 +19,7 @@ import {
   MessageSquare,
   Newspaper,
   Pause,
+  PhoneCall,
   Radio,
   Save,
   Shield,
@@ -26,6 +29,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { getUnhappySeniorLeaders } from '../engine/simulation';
 import { GameState, InteractiveTargetInfo, ProtestLocationId } from '../types/game';
 import { PartySymbolIcon } from './PartyVisuals';
 
@@ -38,6 +42,7 @@ export type ActivePanelId =
   | 'government'
   | 'manifesto'
   | 'comms'
+  | 'leader_call'
   | 'pause';
 
 interface GameHUDProps {
@@ -48,6 +53,10 @@ interface GameHUDProps {
   inVehicle: boolean;
   vehicleTransitioning?: 'entering' | 'exiting' | null;
   convoyActive: boolean;
+  touchControlsEnabled: boolean;
+  onToggleTouchControls: () => void;
+  onTouchMove: (x: number, y: number, sprint?: boolean) => void;
+  onEnterBungalow: () => void;
   onOpenPanel: (panel: ActivePanelId, commsTab?: 'messages' | 'social') => void;
   onToggleMute: () => void;
   onQuickSave: () => void;
@@ -80,6 +89,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   inVehicle,
   vehicleTransitioning,
   convoyActive,
+  touchControlsEnabled,
+  onToggleTouchControls,
+  onTouchMove,
+  onEnterBungalow,
   onOpenPanel,
   onToggleMute,
   onQuickSave,
@@ -98,6 +111,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [teleportOpen, setTeleportOpen] = useState(false);
+  const [joyOffset, setJoyOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const joyOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
   const playerParty = state.parties[state.playerPartyId];
   const cmName = state.stateGovernment.formed
@@ -119,27 +134,75 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const nextPollMod = state.nextElectionSwingPenalty ?? 0;
   const unreadMessages = (state.candidateMessages || []).filter((m) => m.status === 'unread');
   const latestUnreadMsg = unreadMessages[0] || null;
+  const unhappyLeaders = getUnhappySeniorLeaders(state);
+  const visitingPol = state.visitingLeader ? state.politicians[state.visitingLeader.politicianId] : null;
+  const latestSplit = state.partySplits?.[0] || null;
+
+  const zoneDisplayName =
+    state.worldZone === 'living_bungalow_interior'
+      ? 'Official Living Bungalow'
+      : state.worldZone === 'party_hq_interior'
+      ? 'Inside Party HQ'
+      : 'Mumbai Civic District';
+
+  const handleJoyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    joyOriginRef.current = { x: cx, y: cy, pointerId: e.pointerId };
+    updateJoystick(e.clientX, e.clientY, cx, cy);
+  };
+
+  const updateJoystick = (clientX: number, clientY: number, cx: number, cy: number) => {
+    const maxRadius = 38;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxRadius) {
+      dx = (dx / dist) * maxRadius;
+      dy = (dy / dist) * maxRadius;
+    }
+    setJoyOffset({ x: dx, y: dy });
+    const mag = Math.min(1, dist / maxRadius);
+    onTouchMove(dx / maxRadius, -dy / maxRadius, mag > 0.88);
+  };
+
+  const handleJoyPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!joyOriginRef.current || joyOriginRef.current.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    updateJoystick(e.clientX, e.clientY, joyOriginRef.current.x, joyOriginRef.current.y);
+  };
+
+  const handleJoyPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!joyOriginRef.current || joyOriginRef.current.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    joyOriginRef.current = null;
+    setJoyOffset({ x: 0, y: 0 });
+    onTouchMove(0, 0, false);
+  };
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4">
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2 sm:p-4">
       {/* TOP PERIMETER CLUSTER */}
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-2.5 items-start">
+      <div className="flex items-start justify-between gap-2 sm:gap-4">
+        <div className="flex flex-col gap-2 items-start min-w-0">
           {/* Top-Left Party Status Strip (solid/rgba surface, zero backdrop-blur) */}
-          <div className="pointer-events-auto bg-slate-950/90 border border-slate-800 rounded-xl px-4 py-2.5 flex items-center gap-4 shadow-lg">
-            <div className="flex items-center gap-2.5">
-              <PartySymbolIcon symbolId={playerParty.symbolId} color={playerParty.primaryColor} size={32} />
-              <div>
-                <div className="text-sm font-bold text-white leading-tight whitespace-nowrap">
-                  {playerParty.shortName} · Party President
+          <div className="pointer-events-auto bg-slate-950/92 border border-slate-800 rounded-xl px-2.5 sm:px-4 py-2 sm:py-2.5 flex flex-col md:flex-row md:items-center gap-1.5 md:gap-4 shadow-lg max-w-[66vw] sm:max-w-none">
+            <div className="flex items-center gap-2 min-w-0">
+              <PartySymbolIcon symbolId={playerParty.symbolId} color={playerParty.primaryColor} size={28} />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold text-white leading-tight truncate">
+                  {playerParty.shortName} · President
                 </div>
-                <div className="text-[11px] text-slate-400 whitespace-nowrap">
-                  {state.worldZone === 'party_hq_interior' ? 'Inside Party HQ' : 'Mumbai Civic District'} · {electionLabel}
+                <div className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                  {zoneDisplayName} · {electionLabel}
                 </div>
               </div>
             </div>
 
-            <div className="hidden md:flex items-center gap-4 pl-3 border-l border-slate-800 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 md:pl-3 md:border-l md:border-slate-800 text-[10px] sm:text-xs tabular-nums">
               <div>
                 <span className="text-slate-400">Funds </span>
                 <span className="font-semibold text-emerald-400">₹{playerParty.treasuryCr} Cr</span>
@@ -149,7 +212,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span className="font-semibold text-amber-400">{playerParty.publicTrust}%</span>
               </div>
               {nextPollMod !== 0 && (
-                <div>
+                <div className="hidden sm:block">
                   <span className="text-slate-400">Next Poll </span>
                   <span className={`font-bold ${nextPollMod < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                     {nextPollMod > 0 ? `+${nextPollMod}` : nextPollMod} pts
@@ -163,7 +226,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </span>
               </div>
               {cmName && (
-                <div>
+                <div className="hidden md:block">
                   <span className="text-slate-400">CM </span>
                   <span className="font-semibold text-sky-300">{cmName}</span>
                 </div>
@@ -306,23 +369,83 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
           )}
+          {/* VISITING LEADER CAR ARRIVAL / MEETING BANNER */}
+          {visitingPol && state.visitingLeader && !activePanel && (
+            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-sky-500/70 rounded-xl p-3 shadow-2xl flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Car className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-sky-300">
+                    {state.visitingLeader.status === 'arrived'
+                      ? `${visitingPol.fullName} Arrived & Waiting`
+                      : `${visitingPol.fullName} Driving Over...`}
+                  </div>
+                  <div className="text-[10px] text-slate-300 truncate">
+                    {state.visitingLeader.status === 'arrived'
+                      ? 'Stepped out of their vehicle — click Talk Now to negotiate.'
+                      : 'Watch their car drive up in 3D before stepping out to greet you.'}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => onOpenPanel('leader_call')}
+                className="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
+              >
+                {state.visitingLeader.status === 'arrived' ? 'Talk Now' : 'View'}
+              </button>
+            </div>
+          )}
+
+          {/* SENIOR LEADER FACTION SPLIT RISK ALERT */}
+          {unhappyLeaders.length >= 2 && !activePanel && (
+            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-rose-500/70 rounded-xl p-3 shadow-2xl flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-rose-300">
+                    Party Split Warning ({unhappyLeaders.length}/3 Unhappy Senior Leaders)
+                  </div>
+                  <div className="text-[10px] text-slate-300 truncate">
+                    Call leaders by car to calm rebellion before they form a rival faction!
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => onOpenPanel('leader_call')}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+              >
+                Call
+              </button>
+            </div>
+          )}
+
+          {/* RECENT PARTY SPLIT BANNER (when a Shiv Sena-style split happened) */}
+          {latestSplit && latestSplit.day === state.day && unhappyLeaders.length < 2 && !activePanel && (
+            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-rose-500/70 rounded-xl p-3 shadow-2xl">
+              <div className="text-[11px] font-bold text-rose-300 uppercase">
+                Faction Split: {latestSplit.newPartyName}
+              </div>
+              <div className="text-[10px] text-slate-200 mt-0.5 leading-snug">{latestSplit.summary}</div>
+            </div>
+          )}
         </div>
 
         {/* Top-Right Utility Controls */}
-        <div className="pointer-events-auto flex items-center gap-2 relative">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 relative">
           <div className="relative">
             <button
               onClick={() => setTeleportOpen((v) => !v)}
-              className="px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="px-2.5 sm:px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <MapPin className="w-3.5 h-3.5 text-amber-400" />
-              Locations
+              <span className="hidden sm:inline">Locations</span>
             </button>
             {teleportOpen && (
               <div className="absolute right-0 mt-2 w-60 bg-slate-950 border border-slate-800 rounded-xl p-2 shadow-2xl space-y-1 z-30">
                 <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Mumbai Civic Landmarks</div>
                 {[
                   { id: 'zone_party_hq', label: `${playerParty.shortName} Party HQ` },
+                  { id: 'zone_living_bungalow', label: 'Official Sea-View Living Bungalow' },
                   { id: 'zone_vidhan', label: 'Vidhan Bhavan (Assembly)' },
                   { id: 'zone_mantralaya', label: 'Mantralaya Secretariat' },
                   { id: 'zone_bmc', label: 'BMC Headquarters' },
@@ -334,7 +457,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       onTeleportLandmark(loc.id);
                       setTeleportOpen(false);
                     }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    className="w-full text-left px-2.5 py-2 rounded-md text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
                   >
                     {loc.label}
                   </button>
@@ -344,12 +467,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
 
           <button
+            onClick={onToggleTouchControls}
+            className={`p-2 sm:px-2.5 sm:py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              touchControlsEnabled
+                ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                : 'bg-slate-950/90 hover:bg-slate-800 border-slate-800 text-slate-200'
+            }`}
+            title="Toggle Mobile Touch Joystick Controls"
+          >
+            <Gamepad2 className="w-4 h-4" />
+            <span className="hidden md:inline">Touch Pad</span>
+          </button>
+
+          <button
             onClick={onQuickSave}
-            className="px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="p-2 sm:px-3 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             title="Quick Save"
           >
             <Save className="w-3.5 h-3.5 text-emerald-400" />
-            Save
+            <span className="hidden sm:inline">Save</span>
           </button>
 
           <button
@@ -362,10 +498,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <button
             onClick={() => onOpenPanel('pause')}
-            className="px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="p-2 sm:px-3 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Pause className="w-3.5 h-3.5" />
-            Menu
+            <span className="hidden sm:inline">Menu</span>
           </button>
         </div>
       </div>
@@ -377,25 +513,106 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* BOTTOM COLLAPSIBLE CONTROL DOCK & PROXIMITY INTERACTION PROMPT */}
-      <div className="flex flex-col items-center gap-2.5">
+      {/* BOTTOM TOUCH CONTROLS, COLLAPSIBLE CONTROL DOCK & PROXIMITY PROMPT */}
+      <div className="flex flex-col items-center gap-2">
         {nearestTarget && !activePanel && (
           <button
             onClick={() => onInteractTarget(nearestTarget)}
-            className="pointer-events-auto bg-slate-950/95 hover:bg-slate-900 border border-amber-500/70 rounded-xl px-5 py-2.5 flex items-center gap-3 shadow-xl cursor-pointer transition-transform active:scale-95"
+            className="pointer-events-auto bg-slate-950/95 hover:bg-slate-900 border border-amber-500/70 rounded-xl px-4 sm:px-5 py-2 sm:py-2.5 flex items-center gap-3 shadow-xl cursor-pointer transition-transform active:scale-95"
           >
             <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-bold text-xs">E</span>
             <div className="text-left">
-              <div className="text-sm font-bold text-white leading-tight">{nearestTarget.label}</div>
-              <div className="text-xs text-slate-300">{nearestTarget.subtitle}</div>
+              <div className="text-xs sm:text-sm font-bold text-white leading-tight">{nearestTarget.label}</div>
+              <div className="text-[11px] text-slate-300">{nearestTarget.subtitle}</div>
             </div>
           </button>
         )}
 
         {inVehicle && !activePanel && (
-          <div className="pointer-events-none bg-slate-950/90 border border-sky-500/50 rounded-lg px-4 py-1.5 text-xs text-sky-100 shadow-lg flex items-center gap-3">
-            <span className="font-semibold text-sky-300">VIP SUV Driving Mode (4 Police Guards inside)</span>
-            <span className="text-slate-300">W/S Drive · A/D Steer · Shift Boost · F Exit Car</span>
+          <div className="pointer-events-none bg-slate-950/90 border border-sky-500/50 rounded-lg px-3 sm:px-4 py-1.5 text-[11px] sm:text-xs text-sky-100 shadow-lg flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+            <span className="font-semibold text-sky-300">VIP SUV Driving (4 Police Guards inside)</span>
+            <span className="hidden sm:inline text-slate-300">W/S Drive · A/D Steer · Shift Boost · F Exit Car</span>
+          </div>
+        )}
+
+        {/* MOBILE VIRTUAL ANALOG JOYSTICK & LARGE THUMB BUTTONS */}
+        {touchControlsEnabled && !activePanel && !state.criminalCase?.forcedResigned && (
+          <div className="w-full flex items-end justify-between px-1 sm:px-3 pb-1 pointer-events-none">
+            {/* Left Virtual Analog Joystick */}
+            <div
+              onPointerDown={handleJoyPointerDown}
+              onPointerMove={handleJoyPointerMove}
+              onPointerUp={handleJoyPointerUp}
+              onPointerCancel={handleJoyPointerUp}
+              className="pointer-events-auto touch-none select-none w-28 h-28 rounded-full bg-slate-950/75 border-2 border-slate-700/90 shadow-2xl relative flex items-center justify-center"
+            >
+              <div className="absolute top-1.5 text-[9px] font-bold text-slate-400">▲</div>
+              <div className="absolute bottom-1.5 text-[9px] font-bold text-slate-400">▼</div>
+              <div className="absolute left-2 text-[9px] font-bold text-slate-400">◀</div>
+              <div className="absolute right-2 text-[9px] font-bold text-slate-400">▶</div>
+              <div
+                className="w-12 h-12 rounded-full bg-amber-500 border-2 border-amber-200 shadow-lg pointer-events-none"
+                style={{
+                  transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)`,
+                }}
+              />
+            </div>
+
+            {/* Right Thumb Action Cluster (>= 48px targets) */}
+            <div className="pointer-events-auto grid grid-cols-2 gap-2">
+              <button
+                onClick={() => (nearestTarget ? onInteractTarget(nearestTarget) : onOpenPanel('leader_call'))}
+                className={`min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer ${
+                  nearestTarget
+                    ? 'bg-amber-500 border-amber-200 text-slate-950'
+                    : 'bg-slate-950/85 border-slate-700 text-slate-100'
+                }`}
+              >
+                <span className="text-xs leading-none">{nearestTarget ? 'USE' : 'TALK'}</span>
+                <span className="text-[9px] opacity-80">{nearestTarget ? 'Action' : 'Leader'}</span>
+              </button>
+
+              <button
+                onClick={onToggleVehicle}
+                disabled={Boolean(vehicleTransitioning)}
+                className={`min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer ${
+                  inVehicle
+                    ? 'bg-sky-500 border-sky-200 text-slate-950'
+                    : 'bg-slate-950/85 border-slate-700 text-sky-300'
+                }`}
+              >
+                <Car className="w-4 h-4" />
+                <span className="text-[9px]">{inVehicle ? 'Exit Car' : 'VIP Car'}</span>
+              </button>
+
+              <button
+                onClick={() => onOpenPanel('leader_call')}
+                className="min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl bg-slate-950/85 border border-slate-700 text-amber-300 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer"
+              >
+                <PhoneCall className="w-4 h-4" />
+                <span className="text-[9px]">Call Car</span>
+              </button>
+
+              {!inVehicle && state.worldZone === 'mumbai_city' ? (
+                <button
+                  onClick={onTriggerFight}
+                  className="min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl bg-slate-950/85 border border-rose-700/70 text-rose-300 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer"
+                >
+                  <Gavel className="w-4 h-4" />
+                  <span className="text-[9px]">Punch</span>
+                </button>
+              ) : (
+                <button
+                  onClick={onEnterBungalow}
+                  className="min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl bg-slate-950/85 border border-emerald-700/70 text-emerald-300 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer"
+                >
+                  <Home className="w-4 h-4" />
+                  <span className="text-[9px]">
+                    {state.worldZone === 'living_bungalow_interior' ? 'Outside' : 'Bungalow'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -409,19 +626,47 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
 
         {!dockCollapsed && (
-          <div className="pointer-events-auto bg-slate-950/92 border border-slate-800 rounded-xl p-1.5 flex flex-wrap items-center justify-center gap-1 shadow-2xl max-w-[96vw]">
+          <div className="pointer-events-auto bg-slate-950/92 border border-slate-800 rounded-xl p-1.5 flex flex-nowrap sm:flex-wrap overflow-x-auto items-center justify-start sm:justify-center gap-1 shadow-2xl max-w-[96vw]">
             <button
               onClick={onToggleWorldZone}
-              className="px-3 py-2 rounded-lg text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Building className="w-3.5 h-3.5 text-emerald-400" />
-              {state.worldZone === 'mumbai_city' ? 'Enter Party HQ' : 'Exit to Mumbai'}
+              {state.worldZone === 'party_hq_interior' ? 'Exit Party HQ' : 'Enter Party HQ'}
+            </button>
+
+            <button
+              onClick={onEnterBungalow}
+              className={`px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                state.worldZone === 'living_bungalow_interior'
+                  ? 'bg-emerald-500 text-slate-950 font-semibold'
+                  : 'text-slate-200 hover:bg-slate-800'
+              }`}
+              title="Enter your AAA Sea-View Official Living Bungalow Interior"
+            >
+              <Home className={`w-3.5 h-3.5 ${state.worldZone === 'living_bungalow_interior' ? 'text-slate-950' : 'text-amber-400'}`} />
+              {state.worldZone === 'living_bungalow_interior' ? 'Exit Bungalow' : 'Living Bungalow'}
+            </button>
+
+            <button
+              onClick={() => onOpenPanel('leader_call')}
+              className={`px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                activePanel === 'leader_call'
+                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  : unhappyLeaders.length >= 2
+                  ? 'bg-rose-950/75 text-rose-200 border border-rose-500/50 hover:bg-rose-900/80'
+                  : 'text-slate-200 hover:bg-slate-800'
+              }`}
+              title="Call any party leader — they drive up in a car for a 1-on-1 talk"
+            >
+              <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
+              Call Leader{state.visitingLeader?.status === 'arrived' ? ' (Here!)' : ''}
             </button>
 
             <button
               onClick={onToggleVehicle}
               disabled={Boolean(vehicleTransitioning)}
-              className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                 vehicleTransitioning
                   ? 'bg-slate-800 text-amber-300'
                   : inVehicle
@@ -437,12 +682,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 ? 'Boarding SUV...'
                 : inVehicle
                 ? 'Exit VIP Car (F)'
-                : 'Enter & Drive SUV (F)'}
+                : 'VIP SUV (F)'}
             </button>
 
             <button
               onClick={onToggleConvoy}
-              className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                 convoyActive ? 'bg-slate-800 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:bg-slate-800'
               }`}
               title="Toggle 12-Vehicle Mumbai Police Escort Convoy (6 Ahead + 6 Behind)"
@@ -450,16 +695,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <Shield className={`w-3.5 h-3.5 ${convoyActive ? 'text-amber-400' : 'text-slate-500'}`} />
               {state.stateGovernment.formed
                 ? convoyActive
-                  ? 'CM Convoy: 12 Cars'
+                  ? 'CM Convoy: 12'
                   : 'CM Convoy: Off'
                 : convoyActive
-                ? 'Police Convoy: 12'
-                : 'Police Convoy: Off'}
+                ? 'Convoy: 12'
+                : 'Convoy: Off'}
             </button>
 
             <button
               onClick={onTriggerControversialOrder}
-              className="px-3 py-2 rounded-lg text-xs font-medium text-rose-300 hover:bg-rose-950/60 border border-rose-800/40 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium text-rose-300 hover:bg-rose-950/60 border border-rose-800/40 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               title="Pass an unpopular tough order (+₹18 Cr funds, drops trust & sparks protests outside!)"
             >
               <Flame className="w-3.5 h-3.5 text-rose-400" />
@@ -469,7 +714,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {!inVehicle && state.worldZone === 'mumbai_city' && (
               <button
                 onClick={onTriggerFight}
-                className="px-3 py-2 rounded-lg text-xs font-medium text-amber-300 hover:bg-amber-950/60 border border-amber-700/40 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className="px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium text-amber-300 hover:bg-amber-950/60 border border-amber-700/40 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 title="Throw street punch on foot (Q). Hitting a citizen sparks a Criminal Case, Protest & Forced Resignation!"
               >
                 <Gavel className="w-3.5 h-3.5 text-amber-400" />
@@ -479,7 +724,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             <button
               onClick={() => onOpenPanel('party')}
-              className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                 activePanel === 'party' ? 'bg-amber-500 text-slate-950 font-semibold' : 'text-slate-200 hover:bg-slate-800'
               }`}
             >

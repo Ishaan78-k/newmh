@@ -132,10 +132,10 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 bg-slate-950/90 flex items-center justify-center p-4">
-      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-7xl h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-30 bg-slate-950/90 flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-7xl h-[94dvh] sm:h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4 shrink-0">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
             <h2 className="text-lg font-bold text-white">Candidate Selection, Tickets & Statewide Campaign</h2>
             <p className="text-xs text-slate-400 tabular-nums">
@@ -157,8 +157,8 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
         </div>
 
         {/* Election Selector + Sub Tabs */}
-        <div className="px-6 py-2.5 border-b border-slate-800 bg-slate-900/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-1.5">
+        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-800 bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto max-w-full">
             {(
               [
                 { id: 'vidhan_sabha', label: 'Vidhan Sabha (288)' },
@@ -172,7 +172,7 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
                   setElectionType(et.id);
                   setSelectedConstId(state.constituencies[et.id][0]?.id || '');
                 }}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                   electionType === et.id ? 'bg-amber-500 text-slate-950' : 'bg-slate-900 text-slate-300 hover:text-white'
                 }`}
               >
@@ -181,7 +181,7 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800">
+          <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800 overflow-x-auto max-w-full">
             {[
               { id: 'tickets', label: 'Candidate Tickets', icon: UserCheck },
               { id: 'campaign', label: 'Campaign Actions', icon: Megaphone },

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  buildLivingBungalowInterior,
   buildMumbaiCivicDistrict,
   buildPartyHqInterior,
   BuildingCollider,
@@ -96,6 +97,7 @@ export interface WorldCallbacks {
     location: ProtestLocationId
   ) => void;
   onCriminalProtestEscalated?: () => void;
+  onSummonedLeaderArrived?: (leaderName: string) => void;
   onWebGLContextError: (msg: string) => void;
 }
 
@@ -137,10 +139,13 @@ export class MumbaiWorldEngine {
 
   private cityGroup!: THREE.Group;
   private hqGroup!: THREE.Group;
+  private bungalowGroup!: THREE.Group;
   private cityColliders: BuildingCollider[] = [];
   private hqColliders: BuildingCollider[] = [];
+  private bungalowColliders: BuildingCollider[] = [];
   private cityZones: InteractiveZonePoint[] = [];
   private hqZones: InteractiveZonePoint[] = [];
+  private bungalowZones: InteractiveZonePoint[] = [];
   private clickableMeshes: THREE.Object3D[] = [];
 
   private partyBannerMat!: THREE.MeshStandardMaterial;
@@ -198,6 +203,22 @@ export class MumbaiWorldEngine {
   // Normal Mumbai Pedestrians (Men, Women, and Children)
   private pedestrians: CivilianPedestrianActor[] = [];
 
+  // Summoned Party Leader Car Arrival & Meeting Actor
+  private visitingLeaderCar!: VehicleRig;
+  private visitingLeaderRig!: HumanRig;
+  private visitingLeaderState: 'idle' | 'driving_in' | 'walking_to_player' | 'waiting_to_talk' | 'walking_to_car' | 'driving_out' = 'idle';
+  private visitingLeaderName = '';
+  private visitingLeaderZone: WorldZone = 'mumbai_city';
+  private visitingCarStart = new THREE.Vector3();
+  private visitingCarPos = new THREE.Vector3();
+  private visitingCarTarget = new THREE.Vector3();
+  private visitingCarYaw = 0;
+  private visitingCarProgress = 0;
+  private visitingActorPos = new THREE.Vector3();
+  private visitingActorYaw = 0;
+  private visitingPhase = 0;
+  private visitingArrivedNotified = false;
+
   // Camera orbit follow state
   private camYaw = 0;
   private camPitch = 0.36;
@@ -205,11 +226,15 @@ export class MumbaiWorldEngine {
   private targetCamDist = 14;
   private isDragging = false;
   private dragMoved = false;
+  private activePointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
-  // Input state
+  // Input state (Keyboard + Mobile Virtual Touch Joystick)
   private keys: Record<string, boolean> = {};
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchSprint = false;
   private justPressedInteract = false;
   private justPressedVehicleToggle = false;
   private lastNearestId: string | null = null;
@@ -339,7 +364,35 @@ export class MumbaiWorldEngine {
     this.hqGroup.visible = false;
     this.scene.add(this.hqGroup);
 
-    this.clickableMeshes = [...city.clickableMeshes, ...hq.clickableMeshes];
+    const bungalow = buildLivingBungalowInterior(this.maxAniso, '#F97316', 'MJP');
+    this.bungalowGroup = bungalow.bungalowGroup;
+    this.bungalowColliders = bungalow.colliders;
+    this.bungalowZones = bungalow.zones;
+    this.bungalowGroup.visible = false;
+    this.scene.add(this.bungalowGroup);
+
+    this.clickableMeshes = [...city.clickableMeshes, ...hq.clickableMeshes, ...bungalow.clickableMeshes];
+
+    // Summoned Visiting Leader Car & 3D Character (hidden until player calls a party leader)
+    this.visitingLeaderCar = createMumbaiPoliceThar(vehiclePack, 'vip_flagship', '#F97316', this.isSoftwareGl);
+    this.visitingLeaderCar.group.visible = false;
+    if (this.visitingLeaderCar.seatedVipOccupant) this.visitingLeaderCar.seatedVipOccupant.visible = true;
+    this.cityGroup.add(this.visitingLeaderCar.group);
+
+    this.visitingLeaderRig = createHumanCharacter({
+      archetype: 'politician',
+      shirtColor: '#F8FAFC',
+      jacketColor: '#1E293B',
+      trouserColor: '#F8FAFC',
+      skinColor: '#D4A373',
+      scarfColor: '#F97316',
+      hasGlasses: true,
+      scale: 1.12,
+      shadowTexture: shadowTex,
+    });
+    this.visitingLeaderRig.group.visible = false;
+    this.scene.add(this.visitingLeaderRig.group);
+    this.clickableMeshes.push(this.visitingLeaderRig.group);
 
     // Main Player Character (AAA Olive Khadi Kurta + White Pyjama + Sandals + Glasses + Mustache)
     this.playerRig = createHumanCharacter({
@@ -561,6 +614,13 @@ export class MumbaiWorldEngine {
       { id: 'guard_hq_l', name: 'VIP Security Guard', role: 'Party HQ Gate Security', zone: 'mumbai_city', x: 14.2, z: -8.8, yaw: 0.15, jacket: '#141923', archetype: 'police_officer', actionType: 'enter_hq' },
       { id: 'guard_hq_r', name: 'VIP Security Guard', role: 'Party HQ Gate Security', zone: 'mumbai_city', x: 21.8, z: -8.8, yaw: -0.15, jacket: '#141923', archetype: 'police_officer', actionType: 'enter_hq' },
 
+      // Stationed Bungalow Entrance Security Guards outside (-20.5, 39.2)
+      { id: 'guard_bungalow_l', name: 'Bungalow Security Guard', role: 'Official Residence Gate', zone: 'mumbai_city', x: -23.5, z: 38.2, yaw: 0.2, jacket: '#141923', archetype: 'police_officer', actionType: 'enter_bungalow' },
+      { id: 'guard_bungalow_r', name: 'Bungalow Security Guard', role: 'Official Residence Gate', zone: 'mumbai_city', x: -17.0, z: 38.2, yaw: -0.2, jacket: '#141923', archetype: 'police_officer', actionType: 'enter_bungalow' },
+
+      // Living Bungalow Interior Aide
+      { id: 'npc_bungalow_aide', name: 'Residence Protocol Officer', role: 'Bungalow Staff & Visitor Coordination', zone: 'living_bungalow_interior', x: 3.4, z: 10.5, yaw: -0.5, jacket: '#1E293B', scarf: '#F59E0B', actionType: 'open_comms' },
+
       // Party HQ Interior NPCs
       { id: 'npc_hq_gen_sec', name: 'General Secretary', role: 'Party Organization & Appointments', zone: 'party_hq_interior', x: -11, z: -9.5, yaw: 0.5, jacket: '#1E293B', scarf: '#F97316', actionType: 'open_party' },
       { id: 'npc_hq_war_analyst', name: 'War Room Data Chief', role: '288 Assembly / 48 LS / BMC Projections', zone: 'party_hq_interior', x: 2.5, z: -8.5, yaw: -0.4, jacket: '#0F172A', actionType: 'open_counting' },
@@ -586,6 +646,8 @@ export class MumbaiWorldEngine {
       rig.group.userData.npcId = spec.id;
       if (spec.zone === 'mumbai_city') {
         this.cityGroup.add(rig.group);
+      } else if (spec.zone === 'living_bungalow_interior') {
+        this.bungalowGroup.add(rig.group);
       } else {
         this.hqGroup.add(rig.group);
       }
@@ -834,9 +896,72 @@ export class MumbaiWorldEngine {
     if (paused) this.keys = {};
   }
 
+  public setTouchMoveInput(x: number, y: number, sprint = false): void {
+    this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchMoveY = THREE.MathUtils.clamp(y, -1, 1);
+    this.touchSprint = sprint;
+  }
+
+  public summonPartyLeader(leaderName: string, partyColor = '#F97316'): void {
+    this.visitingLeaderName = leaderName;
+    this.visitingLeaderZone = this.currentZone;
+    this.visitingArrivedNotified = false;
+    if (this.visitingLeaderCar.flagMat) {
+      this.visitingLeaderCar.flagMat.color.set(partyColor);
+    }
+    if (this.visitingLeaderRig.scarfMesh) {
+      (this.visitingLeaderRig.scarfMesh.material as THREE.MeshStandardMaterial).color.set(partyColor);
+    }
+
+    if (this.currentZone === 'mumbai_city') {
+      // Find clean arrival parking spot near player
+      const rawStopX = this.playerPos.x - 4.5;
+      const rawStopZ = this.playerPos.z + 2.5;
+      const resolvedStop = this.resolveCollisions(rawStopX, rawStopZ, 1.5);
+      this.visitingCarTarget.set(resolvedStop.x, 0, resolvedStop.z);
+
+      const startZ = this.visitingCarTarget.z < 0 ? this.visitingCarTarget.z - 26 : this.visitingCarTarget.z + 26;
+      this.visitingCarStart.set(this.visitingCarTarget.x, 0, THREE.MathUtils.clamp(startZ, -60, 60));
+      this.visitingCarPos.copy(this.visitingCarStart);
+      this.visitingCarYaw = Math.atan2(
+        this.visitingCarTarget.x - this.visitingCarStart.x,
+        this.visitingCarTarget.z - this.visitingCarStart.z
+      );
+      this.visitingCarProgress = 0;
+
+      this.visitingLeaderCar.group.position.copy(this.visitingCarPos);
+      this.visitingLeaderCar.group.rotation.y = this.visitingCarYaw;
+      this.visitingLeaderCar.group.visible = true;
+      if (this.visitingLeaderCar.seatedVipOccupant) this.visitingLeaderCar.seatedVipOccupant.visible = true;
+      this.visitingLeaderRig.group.visible = false;
+      this.visitingLeaderState = 'driving_in';
+    } else {
+      // Player is inside Living Bungalow or Party HQ: car parked outside and leader enters through Foyer!
+      this.visitingLeaderCar.group.visible = false;
+      this.visitingActorPos.set(0, 0, 12.2);
+      this.visitingActorYaw = Math.PI;
+      this.visitingLeaderRig.group.position.copy(this.visitingActorPos);
+      this.visitingLeaderRig.group.rotation.y = this.visitingActorYaw;
+      this.visitingLeaderRig.group.visible = true;
+      this.visitingLeaderState = 'walking_to_player';
+    }
+  }
+
+  public dismissSummonedLeader(): void {
+    if (this.visitingLeaderState === 'idle') return;
+    if (this.visitingLeaderZone === 'mumbai_city' && this.currentZone === 'mumbai_city') {
+      this.visitingLeaderState = 'walking_to_car';
+    } else {
+      this.visitingLeaderState = 'idle';
+      this.visitingLeaderRig.group.visible = false;
+      this.visitingLeaderCar.group.visible = false;
+    }
+  }
+
   public setWorldZone(zone: WorldZone): void {
-    if (this.currentZone === zone) return;
-    if (zone === 'party_hq_interior' && (this.inVehicle || this.vehiclePhase !== 'walking')) {
+    const prevZone = this.currentZone;
+    if (prevZone === zone) return;
+    if (zone !== 'mumbai_city' && (this.inVehicle || this.vehiclePhase !== 'walking')) {
       this.inVehicle = false;
       this.vehiclePhase = 'walking';
       this.vipSpeed = 0;
@@ -845,9 +970,18 @@ export class MumbaiWorldEngine {
       this.vipVehicle.seatedPoliceOccupants.forEach((occ) => (occ.visible = false));
       this.callbacks.onVehicleStateChange?.(false, this.convoyActive, null);
     }
+
+    // Clear active summoned visitor cleanly if changing zones
+    if (this.visitingLeaderState !== 'idle') {
+      this.visitingLeaderState = 'idle';
+      this.visitingLeaderRig.group.visible = false;
+      this.visitingLeaderCar.group.visible = false;
+    }
+
     this.currentZone = zone;
     this.cityGroup.visible = zone === 'mumbai_city';
     this.hqGroup.visible = zone === 'party_hq_interior';
+    this.bungalowGroup.visible = zone === 'living_bungalow_interior';
 
     if (zone === 'party_hq_interior') {
       this.playerPos.set(0, 0, 11.5);
@@ -856,9 +990,21 @@ export class MumbaiWorldEngine {
       this.scene.fog = new THREE.FogExp2('#0F172A', 0.008);
       this.targetCamDist = 12;
       this.camDist = 12;
+    } else if (zone === 'living_bungalow_interior') {
+      this.playerPos.set(0, 0, 10.5);
+      this.playerYaw = Math.PI;
+      this.scene.background = new THREE.Color('#E8DCCB');
+      this.scene.fog = new THREE.FogExp2('#E8DCCB', 0.005);
+      this.targetCamDist = 11.5;
+      this.camDist = 11.5;
     } else {
-      this.playerPos.set(18, 0, -5.5);
-      this.playerYaw = 0;
+      if (prevZone === 'living_bungalow_interior') {
+        this.playerPos.set(-20.5, 0, 36.8);
+        this.playerYaw = Math.PI;
+      } else {
+        this.playerPos.set(18, 0, -5.5);
+        this.playerYaw = 0;
+      }
       this.scene.background = new THREE.Color('#C7DCF0');
       this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
       this.targetCamDist = 14;
@@ -886,7 +1032,7 @@ export class MumbaiWorldEngine {
         this.callbacks.onVehicleStateChange?.(false, this.convoyActive, null);
       }
       this.playerPos.copy(cityTarget.position);
-      this.playerPos.z += 1.2;
+      this.playerPos.z += zoneId === 'zone_living_bungalow' ? -2.2 : 1.2;
       this.playerPos.y = 0;
       this.playerRig.group.position.copy(this.playerPos);
       this.escortSquad.forEach((officer) => {
@@ -904,6 +1050,13 @@ export class MumbaiWorldEngine {
     if (hqTarget) {
       if (this.currentZone !== 'party_hq_interior') this.setWorldZone('party_hq_interior');
       this.playerPos.copy(hqTarget.position);
+      this.playerRig.group.position.copy(this.playerPos);
+      return;
+    }
+    const bungTarget = this.bungalowZones.find((z) => z.id === zoneId);
+    if (bungTarget) {
+      if (this.currentZone !== 'living_bungalow_interior') this.setWorldZone('living_bungalow_interior');
+      this.playerPos.copy(bungTarget.position);
       this.playerRig.group.position.copy(this.playerPos);
     }
   }
@@ -1103,10 +1256,16 @@ export class MumbaiWorldEngine {
 
   private onBlur = (): void => {
     this.keys = {};
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchSprint = false;
     this.isDragging = false;
+    this.activePointerId = null;
   };
 
   private onPointerDown = (e: PointerEvent): void => {
+    if (this.activePointerId !== null) return;
+    this.activePointerId = e.pointerId;
     this.isDragging = true;
     this.dragMoved = false;
     this.lastPointerX = e.clientX;
@@ -1114,7 +1273,7 @@ export class MumbaiWorldEngine {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
-    if (!this.isDragging || this.titlePanMode || this.paused) return;
+    if (!this.isDragging || this.activePointerId !== e.pointerId || this.titlePanMode || this.paused) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     if (Math.abs(dx) > 3 || Math.abs(dy) > 3) this.dragMoved = true;
@@ -1124,8 +1283,11 @@ export class MumbaiWorldEngine {
     this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045, 0.14, 1.15);
   };
 
-  private onPointerUp = (): void => {
-    this.isDragging = false;
+  private onPointerUp = (e: PointerEvent): void => {
+    if (this.activePointerId === e.pointerId || e.type === 'pointercancel') {
+      this.activePointerId = null;
+      this.isDragging = false;
+    }
   };
 
   private onWheel = (e: WheelEvent): void => {
@@ -1140,10 +1302,29 @@ export class MumbaiWorldEngine {
     _mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(_mouseNdc, this.camera);
-    const activeRoots = this.currentZone === 'mumbai_city' ? this.cityZones : this.hqZones;
+    const activeRoots =
+      this.currentZone === 'mumbai_city'
+        ? this.cityZones
+        : this.currentZone === 'living_bungalow_interior'
+        ? this.bungalowZones
+        : this.hqZones;
     const hits = this.raycaster.intersectObjects(this.clickableMeshes, true);
     if (hits.length > 0) {
       const hitPoint = hits[0].point;
+
+      // Click Summoned Visiting Leader directly to talk!
+      if (
+        (this.visitingLeaderState === 'waiting_to_talk' || this.visitingLeaderState === 'walking_to_player') &&
+        this.visitingActorPos.distanceTo(hitPoint) < 2.6
+      ) {
+        this.callbacks.onTriggerInteraction({
+          id: 'visiting_party_leader',
+          label: `Talk with ${this.visitingLeaderName}`,
+          subtitle: 'Discuss Party Loyalty, District Demands & Unity',
+          actionType: 'talk_visiting_leader',
+        });
+        return;
+      }
 
       // Click VIP Flagship SUV to enter/exit directly
       if (this.currentZone === 'mumbai_city' && this.vipPos.distanceTo(hitPoint) < 3.2) {
@@ -1188,7 +1369,12 @@ export class MumbaiWorldEngine {
   };
 
   private resolveCollisions(nx: number, nz: number, r = 0.65): { x: number; z: number } {
-    const colliders = this.currentZone === 'mumbai_city' ? this.cityColliders : this.hqColliders;
+    const colliders =
+      this.currentZone === 'mumbai_city'
+        ? this.cityColliders
+        : this.currentZone === 'living_bungalow_interior'
+        ? this.bungalowColliders
+        : this.hqColliders;
     let x = nx;
     let z = nz;
 
@@ -1532,16 +1718,18 @@ export class MumbaiWorldEngine {
         this.callbacks.onVehicleStateChange?.(false, this.convoyActive, null);
       }
     } else if (this.vehiclePhase === 'driving' && this.inVehicle && this.currentZone === 'mumbai_city') {
-      const throttle =
+      const kbdThrottle =
         (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) -
         (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0);
-      const steerInput =
+      const kbdSteer =
         (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) -
         (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0);
-      const maxSpeed = this.keys['ShiftLeft'] || this.keys['ShiftRight'] ? 24 : 16;
+      const throttle = THREE.MathUtils.clamp(kbdThrottle + this.touchMoveY, -1, 1);
+      const steerInput = THREE.MathUtils.clamp(kbdSteer - this.touchMoveX, -1, 1);
+      const maxSpeed = this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.touchSprint ? 24 : 16;
 
-      const targetSpeed = throttle > 0 ? maxSpeed : throttle < 0 ? -8 : 0;
-      this.vipSpeed = THREE.MathUtils.damp(this.vipSpeed, targetSpeed, throttle !== 0 ? 4.2 : 4.8, dt);
+      const targetSpeed = throttle * maxSpeed * (throttle < 0 ? 0.5 : 1);
+      this.vipSpeed = THREE.MathUtils.damp(this.vipSpeed, targetSpeed, Math.abs(throttle) > 0.05 ? 4.2 : 4.8, dt);
       this.vipSteer = THREE.MathUtils.damp(this.vipSteer, steerInput * 0.42, 9, dt);
 
       if (Math.abs(this.vipSpeed) > 0.25) {
@@ -1560,22 +1748,24 @@ export class MumbaiWorldEngine {
       animateVehicleRig(this.vipVehicle, this.vipSpeed, this.vipSteer, dt, elapsed, false);
       this.pushTrailSample(this.vipPos, this.vipYaw);
     } else {
-      // On-Foot Walking (Main Character from Image 3)
-      let moveForward = 0;
-      let moveRight = 0;
+      // On-Foot Walking (Keyboard + Mobile Touch Analog Joystick)
+      let moveForward = this.touchMoveY;
+      let moveRight = this.touchMoveX;
       if (this.keys['KeyW'] || this.keys['ArrowUp']) moveForward += 1;
       if (this.keys['KeyS'] || this.keys['ArrowDown']) moveForward -= 1;
       if (this.keys['KeyD'] || this.keys['ArrowRight']) moveRight += 1;
       if (this.keys['KeyA'] || this.keys['ArrowLeft']) moveRight -= 1;
 
       let speedNorm = 0;
-      if (moveForward !== 0 || moveRight !== 0) {
+      const inputMag = Math.hypot(moveForward, moveRight);
+      if (inputMag > 0.08) {
         _forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
         _right.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
         _moveDir.set(0, 0, 0).addScaledVector(_forward, moveForward).addScaledVector(_right, moveRight).normalize();
 
-        const sprint = this.keys['ShiftLeft'] || this.keys['ShiftRight'] ? 1.55 : 1;
-        const moveSpeed = 7.6 * sprint;
+        const analogScale = Math.min(1, inputMag);
+        const sprint = this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.touchSprint ? 1.55 : 1;
+        const moveSpeed = 7.6 * sprint * analogScale;
         const nextX = this.playerPos.x + _moveDir.x * moveSpeed * dt;
         const nextZ = this.playerPos.z + _moveDir.z * moveSpeed * dt;
         const resolved = this.resolveCollisions(nextX, nextZ, 0.65);
@@ -1587,7 +1777,7 @@ export class MumbaiWorldEngine {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         this.playerYaw += diff * Math.min(1, dt * 12);
-        speedNorm = sprint;
+        speedNorm = sprint * analogScale;
       }
 
       this.playerRig.group.position.copy(this.playerPos);
@@ -1613,6 +1803,9 @@ export class MumbaiWorldEngine {
       this.updateCivilianPedestrians(dt, elapsed);
     }
 
+    // Update Summoned Party Leader Car Arrival & Meeting
+    this.updateVisitingLeader(dt, elapsed);
+
     // Smoothly damped third-person camera
     const targetAnchor = this.vehiclePhase === 'driving' ? this.vipPos : this.playerPos;
     const horizDist = Math.cos(this.camPitch) * this.camDist;
@@ -1628,9 +1821,30 @@ export class MumbaiWorldEngine {
     this.camera.lookAt(_lookTarget);
 
     // Nearest Interactive Target Detection
-    const zones = this.currentZone === 'mumbai_city' ? this.cityZones : this.hqZones;
+    const zones =
+      this.currentZone === 'mumbai_city'
+        ? this.cityZones
+        : this.currentZone === 'living_bungalow_interior'
+        ? this.bungalowZones
+        : this.hqZones;
     let nearest: InteractiveTargetInfo | null = null;
     let minD = Infinity;
+
+    if (
+      (this.visitingLeaderState === 'waiting_to_talk' || this.visitingLeaderState === 'walking_to_player') &&
+      this.visitingLeaderZone === this.currentZone
+    ) {
+      const ld = targetAnchor.distanceTo(this.visitingActorPos);
+      if (ld <= 4.2) {
+        minD = ld;
+        nearest = {
+          id: 'visiting_party_leader',
+          label: `Talk with ${this.visitingLeaderName}`,
+          subtitle: 'Arrived in Car — Discuss Loyalty, Demands & Party Unity (E)',
+          actionType: 'talk_visiting_leader',
+        };
+      }
+    }
 
     for (const z of zones) {
       const dist = targetAnchor.distanceTo(z.position);
@@ -1646,16 +1860,18 @@ export class MumbaiWorldEngine {
       }
     }
 
-    if (this.vehiclePhase === 'walking' && this.currentZone === 'mumbai_city') {
-      const carDist = this.playerPos.distanceTo(this.vipPos);
-      if (carDist <= 4.8 && carDist < minD) {
-        minD = carDist;
-        nearest = {
-          id: 'vip_flagship_suv',
-          label: 'VIP Flagship SUV',
-          subtitle: 'Enter & Drive (4 Police Guards inside + 12-Car Convoy · Press E or F)',
-          actionType: 'toggle_vehicle',
-        };
+    if (this.vehiclePhase === 'walking') {
+      if (this.currentZone === 'mumbai_city') {
+        const carDist = this.playerPos.distanceTo(this.vipPos);
+        if (carDist <= 4.8 && carDist < minD) {
+          minD = carDist;
+          nearest = {
+            id: 'vip_flagship_suv',
+            label: 'VIP Flagship SUV',
+            subtitle: 'Enter & Drive (4 Police Guards inside + 12-Car Convoy · Press E or F)',
+            actionType: 'toggle_vehicle',
+          };
+        }
       }
 
       for (const n of this.npcs) {
@@ -1684,6 +1900,130 @@ export class MumbaiWorldEngine {
       this.justPressedInteract = false;
       if (nearest) {
         this.callbacks.onTriggerInteraction(nearest);
+      }
+    }
+  }
+
+  private updateVisitingLeader(dt: number, elapsed: number): void {
+    if (this.visitingLeaderState === 'idle') return;
+    this.visitingPhase += dt;
+
+    if (this.visitingLeaderState === 'driving_in') {
+      this.visitingCarProgress = Math.min(1, this.visitingCarProgress + dt / 2.2);
+      const t = smoothstep01(this.visitingCarProgress);
+      this.visitingCarPos.lerpVectors(this.visitingCarStart, this.visitingCarTarget, t);
+      this.visitingLeaderCar.group.position.copy(this.visitingCarPos);
+      this.visitingLeaderCar.group.rotation.y = this.visitingCarYaw;
+      const carSpd = this.visitingCarProgress < 0.96 ? 11.5 * (1 - t * 0.5) : 0;
+      animateVehicleRig(this.visitingLeaderCar, carSpd, 0, dt, elapsed, false);
+
+      if (this.visitingCarProgress >= 1) {
+        // Leader steps out of SUV and walks up to player
+        if (this.visitingLeaderCar.seatedVipOccupant) {
+          this.visitingLeaderCar.seatedVipOccupant.visible = false;
+        }
+        this.visitingActorPos.set(
+          this.visitingCarPos.x + Math.cos(this.visitingCarYaw) * 1.6,
+          0,
+          this.visitingCarPos.z - Math.sin(this.visitingCarYaw) * 1.6
+        );
+        this.visitingLeaderRig.group.position.copy(this.visitingActorPos);
+        this.visitingLeaderRig.group.visible = true;
+        this.visitingLeaderState = 'walking_to_player';
+      }
+      return;
+    }
+
+    if (this.visitingLeaderState === 'walking_to_player') {
+      if (this.currentZone === 'mumbai_city') {
+        animateVehicleRig(this.visitingLeaderCar, 0, 0, dt, elapsed, false);
+      }
+      // Meet point 2.2m in front of player
+      _targetPos.set(
+        this.playerPos.x + Math.sin(this.playerYaw) * 2.2,
+        0,
+        this.playerPos.z + Math.cos(this.playerYaw) * 2.2
+      );
+      _deltaVec.subVectors(_targetPos, this.visitingActorPos);
+      const dist = _deltaVec.length();
+      if (dist > 0.35) {
+        _deltaVec.normalize();
+        const spd = Math.min(4.8, Math.max(2.4, dist * 2.5));
+        const safe = this.resolveCollisions(
+          this.visitingActorPos.x + _deltaVec.x * spd * dt,
+          this.visitingActorPos.z + _deltaVec.z * spd * dt,
+          0.55
+        );
+        this.visitingActorPos.set(safe.x, 0, safe.z);
+        this.visitingActorYaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+        this.visitingLeaderRig.group.position.copy(this.visitingActorPos);
+        this.visitingLeaderRig.group.rotation.y = this.visitingActorYaw;
+        animateHumanRig(this.visitingLeaderRig, 0.9, elapsed, 0.4, dt, false);
+      } else {
+        this.visitingLeaderState = 'waiting_to_talk';
+        if (!this.visitingArrivedNotified) {
+          this.visitingArrivedNotified = true;
+          this.callbacks.onSummonedLeaderArrived?.(this.visitingLeaderName);
+        }
+      }
+      return;
+    }
+
+    if (this.visitingLeaderState === 'waiting_to_talk') {
+      if (this.currentZone === 'mumbai_city') {
+        animateVehicleRig(this.visitingLeaderCar, 0, 0, dt, elapsed, false);
+      }
+      // Face player respectfully while waiting to talk
+      this.visitingActorYaw = Math.atan2(
+        this.playerPos.x - this.visitingActorPos.x,
+        this.playerPos.z - this.visitingActorPos.z
+      );
+      this.visitingLeaderRig.group.position.copy(this.visitingActorPos);
+      this.visitingLeaderRig.group.rotation.y = this.visitingActorYaw;
+      animateHumanRig(this.visitingLeaderRig, 0, elapsed, 0.4, dt, false);
+      return;
+    }
+
+    if (this.visitingLeaderState === 'walking_to_car') {
+      _targetPos.set(
+        this.visitingCarPos.x + Math.cos(this.visitingCarYaw) * 1.4,
+        0,
+        this.visitingCarPos.z - Math.sin(this.visitingCarYaw) * 1.4
+      );
+      _deltaVec.subVectors(_targetPos, this.visitingActorPos);
+      const dist = _deltaVec.length();
+      if (dist > 0.45) {
+        _deltaVec.normalize();
+        this.visitingActorPos.x += _deltaVec.x * 4.2 * dt;
+        this.visitingActorPos.z += _deltaVec.z * 4.2 * dt;
+        this.visitingActorYaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+        this.visitingLeaderRig.group.position.copy(this.visitingActorPos);
+        this.visitingLeaderRig.group.rotation.y = this.visitingActorYaw;
+        animateHumanRig(this.visitingLeaderRig, 0.9, elapsed, 0.4, dt, false);
+      } else {
+        this.visitingLeaderRig.group.visible = false;
+        if (this.visitingLeaderCar.seatedVipOccupant) this.visitingLeaderCar.seatedVipOccupant.visible = true;
+        this.visitingCarProgress = 0;
+        this.visitingLeaderState = 'driving_out';
+      }
+      return;
+    }
+
+    if (this.visitingLeaderState === 'driving_out') {
+      this.visitingCarProgress = Math.min(1, this.visitingCarProgress + dt / 2.0);
+      const t = smoothstep01(this.visitingCarProgress);
+      this.visitingCarPos.lerpVectors(this.visitingCarTarget, this.visitingCarStart, t);
+      this.visitingCarYaw = Math.atan2(
+        this.visitingCarStart.x - this.visitingCarTarget.x,
+        this.visitingCarStart.z - this.visitingCarTarget.z
+      );
+      this.visitingLeaderCar.group.position.copy(this.visitingCarPos);
+      this.visitingLeaderCar.group.rotation.y = this.visitingCarYaw;
+      animateVehicleRig(this.visitingLeaderCar, 12.0, 0, dt, elapsed, false);
+
+      if (this.visitingCarProgress >= 1) {
+        this.visitingLeaderCar.group.visible = false;
+        this.visitingLeaderState = 'idle';
       }
     }
   }

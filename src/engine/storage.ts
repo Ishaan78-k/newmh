@@ -105,6 +105,8 @@ function hydrateGameState(raw: GameState): GameState {
     socialFeed: Array.isArray(raw.socialFeed) ? raw.socialFeed : [],
     criminalCase: raw.criminalCase ?? null,
     criminalHistory: Array.isArray(raw.criminalHistory) ? raw.criminalHistory : [],
+    partySplits: Array.isArray(raw.partySplits) ? raw.partySplits : [],
+    visitingLeader: raw.visitingLeader ?? null,
   };
 }
 

@@ -2,8 +2,12 @@ import * as THREE from 'three';
 import {
   createFacadeTexture,
   createLandmarkSignTexture,
+  createMaharashtraWallMapTexture,
+  createMarbleTileTexture,
   createPartyBannerTexture,
+  createPersianRugTexture,
   createWarRoomScreenTexture,
+  createWoodParquetTexture,
 } from './textures';
 
 export interface BuildingCollider {
@@ -22,13 +26,16 @@ export interface InteractiveZonePoint {
   actionType:
     | 'enter_hq'
     | 'exit_hq'
+    | 'enter_bungalow'
+    | 'exit_bungalow'
     | 'open_party'
     | 'open_alliance'
     | 'open_campaign'
     | 'open_counting'
     | 'open_government'
     | 'open_bmc'
-    | 'open_manifesto';
+    | 'open_manifesto'
+    | 'open_comms';
   roomName?: string;
 }
 
@@ -453,12 +460,130 @@ export function buildMumbaiCivicDistrict(
   });
 
   // =========================================================
-  // 8. COMMERCIAL & RESIDENTIAL CITY BLOCKS + HORIZON SKYLINE
+  // 8. AAA SEA-VIEW LEADER LIVING BUNGALOW COMPOUND (-17, 46)
+  // =========================================================
+  const bungalowExt = new THREE.Group();
+  bungalowExt.position.set(-17, 0, 46);
+
+  const creamStuccoMat = new THREE.MeshStandardMaterial({ color: '#F6F0E4', roughness: 0.65, metalness: 0.04 });
+  const terracottaTileMat = new THREE.MeshStandardMaterial({ color: '#B45309', roughness: 0.58, metalness: 0.08 });
+  const gardenLawnMat = new THREE.MeshStandardMaterial({ color: '#3F7D3E', roughness: 0.9 });
+  const pavedDriveMat = new THREE.MeshStandardMaterial({ color: '#94A3B8', roughness: 0.72 });
+  const bungWhiteMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.5 });
+  const warmGlassMat = new THREE.MeshStandardMaterial({
+    color: '#FDE68A',
+    emissive: '#F59E0B',
+    emissiveIntensity: 0.35,
+    roughness: 0.15,
+    metalness: 0.4,
+  });
+
+  // Landscaped compound lawn & paved VIP driveway
+  const bungalowLawn = new THREE.Mesh(new THREE.BoxGeometry(22, 0.14, 20), gardenLawnMat);
+  bungalowLawn.position.set(0, 0.07, 0);
+  bungalowLawn.receiveShadow = true;
+  bungalowExt.add(bungalowLawn);
+
+  const driveway = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.17, 13), pavedDriveMat);
+  driveway.position.set(-4.5, 0.085, -3.5);
+  driveway.receiveShadow = true;
+  bungalowExt.add(driveway);
+
+  // Compound heritage stone perimeter walls (North entrance wide open for VIP cars)
+  const wallStoneMat = new THREE.MeshStandardMaterial({ color: '#D6C7B2', roughness: 0.78 });
+  [
+    { x: 5.5, z: -9.8, w: 11, d: 0.5 }, // North-East wall (leaves driveway opening at West!)
+    { x: 0, z: 9.8, w: 22, d: 0.5 }, // South wall
+    { x: 10.8, z: 0, w: 0.5, d: 20 }, // East wall
+    { x: -10.8, z: 4.5, w: 0.5, d: 11 }, // West South wall (leaves Marine Drive side gate!)
+  ].forEach((w) => {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(w.w, 1.5, w.d), wallStoneMat);
+    wall.position.set(w.x, 0.75, w.z);
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+    bungalowExt.add(wall);
+  });
+
+  // Main Two-Storey Bungalow Residence Mass
+  const mainHouse = new THREE.Mesh(new THREE.BoxGeometry(14.4, 7.6, 10.2), creamStuccoMat);
+  mainHouse.position.set(2.0, 3.8, 2.2);
+  mainHouse.castShadow = true;
+  mainHouse.receiveShadow = true;
+  bungalowExt.add(mainHouse);
+
+  // Sloped Terracotta Mangalore-Tile Hip Roof
+  const hipRoof = new THREE.Mesh(new THREE.ConeGeometry(10.8, 3.4, 4), terracottaTileMat);
+  hipRoof.rotation.y = Math.PI / 4;
+  hipRoof.scale.set(1.25, 1, 0.9);
+  hipRoof.position.set(2.0, 9.2, 2.2);
+  hipRoof.castShadow = true;
+  bungalowExt.add(hipRoof);
+
+  // Fluted Entrance Portico & Upper Balcony facing Driveway
+  const porticoRoof = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.45, 4.4), creamStuccoMat);
+  porticoRoof.position.set(-2.5, 4.1, -4.6);
+  porticoRoof.castShadow = true;
+  bungalowExt.add(porticoRoof);
+
+  [-5.2, -2.5, 0.2].forEach((cx) => {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 4.0, 12), bungWhiteMat);
+    col.position.set(cx, 2.0, -6.3);
+    col.castShadow = true;
+    bungalowExt.add(col);
+  });
+
+  // Balcony parapet rail upstairs
+  const balconyRail = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.9, 0.16), bungWhiteMat);
+  balconyRail.position.set(-2.5, 4.75, -6.7);
+  bungalowExt.add(balconyRail);
+
+  // Warm illuminated arched windows on front & sides
+  [-3.2, 0.2, 3.6, 6.8].forEach((wx) => {
+    const win1 = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.2, 0.18), warmGlassMat);
+    win1.position.set(wx, 2.1, -2.92);
+    const win2 = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.0, 0.18), warmGlassMat);
+    win2.position.set(wx, 5.5, -2.92);
+    bungalowExt.add(win1, win2);
+  });
+
+  const bungalowSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.2, 1.5),
+    new THREE.MeshBasicMaterial({
+      map: createLandmarkSignTexture('OFFICIAL LIVING BUNGALOW', 'SEA-VIEW RESIDENCE & PRIVATE LOUNGE', primaryColor, maxAniso),
+    })
+  );
+  bungalowSign.position.set(2.0, 7.2, -3.0);
+  bungalowExt.add(bungalowSign);
+
+  // Ornamental garden shrubs flanking steps
+  [-6.8, 1.2].forEach((hx) => {
+    const hedge = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 1.2), gardenLawnMat);
+    hedge.position.set(hx, 0.45, -3.4);
+    bungalowExt.add(hedge);
+  });
+
+  const bungalowBeacon = createBeaconRing('#22C55E');
+  bungalowBeacon.position.set(-3.5, 0.18, -6.8);
+  bungalowExt.add(bungalowBeacon);
+
+  clickableMeshes.push(mainHouse, porticoRoof, bungalowBeacon, bungalowSign);
+  cityGroup.add(bungalowExt);
+  addCollider(colliders, -15, 48.2, 7.6, 5.4);
+  zones.push({
+    id: 'zone_living_bungalow',
+    position: new THREE.Vector3(-20.5, 0, 39.2),
+    radius: 4.5,
+    label: 'Enter Official Living Bungalow',
+    subtitle: 'Step inside your Luxury Sea-View Residence & Meeting Lounge (E)',
+    actionType: 'enter_bungalow',
+  });
+
+  // =========================================================
+  // 8B. COMMERCIAL & RESIDENTIAL CITY BLOCKS + HORIZON SKYLINE
   // =========================================================
   const blockSpecs = [
     { x: 56, z: 20, w: 14, h: 16, d: 14, base: '#CBD5E1', win: '#1E293B' },
     { x: 56, z: 44, w: 14, h: 12, d: 16, base: '#E2E8F0', win: '#334155' },
-    { x: -17, z: 46, w: 16, h: 11, d: 14, base: '#D6D3D1', win: '#1E293B' },
     { x: -17, z: -48, w: 18, h: 15, d: 14, base: '#CBD5E1', win: '#0F172A' },
     { x: 18, z: -48, w: 16, h: 19, d: 14, base: '#94A3B8', win: '#0F172A' },
     { x: 56, z: -48, w: 16, h: 22, d: 14, base: '#CBD5E1', win: '#1E293B' },
@@ -735,4 +860,335 @@ export function buildPartyHqInterior(
   });
 
   return { hqGroup, colliders, zones, clickableMeshes };
+}
+
+export interface LivingBungalowBuildResult {
+  bungalowGroup: THREE.Group;
+  colliders: BuildingCollider[];
+  zones: InteractiveZonePoint[];
+  clickableMeshes: THREE.Object3D[];
+}
+
+export function buildLivingBungalowInterior(
+  maxAniso: number,
+  primaryColor: string,
+  partyShortName: string
+): LivingBungalowBuildResult {
+  const bungalowGroup = new THREE.Group();
+  const colliders: BuildingCollider[] = [];
+  const zones: InteractiveZonePoint[] = [];
+  const clickableMeshes: THREE.Object3D[] = [];
+
+  const marbleTex = createMarbleTileTexture(maxAniso);
+  const woodParquetTex = createWoodParquetTexture(maxAniso);
+  const rugTex = createPersianRugTexture(maxAniso, primaryColor);
+  const wallMapTex = createMaharashtraWallMapTexture(maxAniso, partyShortName);
+
+  // Luxury Base Floor (Veined Cream Italian Marble) + Parquet Lounge Zones
+  const mainFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(42, 32),
+    new THREE.MeshStandardMaterial({ map: marbleTex, roughness: 0.24, metalness: 0.06 })
+  );
+  mainFloor.rotation.x = -Math.PI / 2;
+  mainFloor.receiveShadow = true;
+  bungalowGroup.add(mainFloor);
+
+  const studyWoodFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 12),
+    new THREE.MeshStandardMaterial({ map: woodParquetTex, roughness: 0.38, metalness: 0.05 })
+  );
+  studyWoodFloor.rotation.x = -Math.PI / 2;
+  studyWoodFloor.position.set(-13, 0.015, -9);
+  studyWoodFloor.receiveShadow = true;
+  bungalowGroup.add(studyWoodFloor);
+
+  const bedroomWoodFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 12),
+    new THREE.MeshStandardMaterial({ map: woodParquetTex, roughness: 0.38, metalness: 0.05 })
+  );
+  bedroomWoodFloor.rotation.x = -Math.PI / 2;
+  bedroomWoodFloor.position.set(13, 0.015, -9);
+  bedroomWoodFloor.receiveShadow = true;
+  bungalowGroup.add(bedroomWoodFloor);
+
+  // Materials (Warm Luxury Coastal Residence Palette)
+  const warmWallMat = new THREE.MeshStandardMaterial({ color: '#EFE8DC', roughness: 0.72 });
+  const wainscotingMat = new THREE.MeshStandardMaterial({ color: '#5A3A24', roughness: 0.45, metalness: 0.08 });
+  const teakMat = new THREE.MeshStandardMaterial({ color: '#4B2E1B', roughness: 0.42, metalness: 0.06 });
+  const creamVelvetMat = new THREE.MeshStandardMaterial({ color: '#F5EFE6', roughness: 0.85 });
+  const accentVelvetMat = new THREE.MeshStandardMaterial({ color: primaryColor, roughness: 0.75 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.22, metalness: 0.88 });
+  const lampGlowMat = new THREE.MeshStandardMaterial({
+    color: '#FEF3C7',
+    emissive: '#FBBF24',
+    emissiveIntensity: 1.5,
+    roughness: 0.3,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: '#BAE6FD',
+    roughness: 0.08,
+    metalness: 0.12,
+    transparent: true,
+    opacity: 0.42,
+  });
+  const plantLeafMat = new THREE.MeshStandardMaterial({ color: '#2D6A4F', roughness: 0.75 });
+
+  // Warm Interior Lighting (Non-shadow-casting so GPU/mobile stays 60fps smooth!)
+  const livingWarmLight = new THREE.PointLight('#FFE8C2', 1.6, 36, 1.4);
+  livingWarmLight.position.set(-2, 4.8, 0);
+  const studyLight = new THREE.PointLight('#FDE68A', 1.1, 22, 1.5);
+  studyLight.position.set(-12, 4.4, -9);
+  const masterLight = new THREE.PointLight('#FED7AA', 1.1, 22, 1.5);
+  masterLight.position.set(12, 4.4, -9);
+  bungalowGroup.add(livingWarmLight, studyLight, masterLight);
+
+  // Architectural Outer Walls with Wooden Wainscoting Baseboard
+  const addWall = (x: number, z: number, w: number, h: number, d: number, collider = true) => {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), warmWallMat);
+    wall.position.set(x, h / 2, z);
+    wall.receiveShadow = true;
+    wall.castShadow = true;
+    bungalowGroup.add(wall);
+
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.95, d + 0.04), wainscotingMat);
+    trim.position.set(x, 0.48, z);
+    bungalowGroup.add(trim);
+
+    if (collider) addCollider(colliders, x, z, w / 2, d / 2);
+  };
+
+  addWall(0, -15.6, 42, 5.2, 0.6); // North Wall
+  addWall(20.6, 0, 0.6, 5.2, 31.5); // East Wall
+  addWall(-11, 15.6, 20, 5.2, 0.6); // South-West Wall
+  addWall(11, 15.6, 20, 5.2, 0.6); // South-East Wall (leaves grand foyer doorway at x=0, z=15.6)
+
+  // West Wall features Panoramic Arabian Sea Veranda Windows!
+  addWall(-20.6, -11, 0.6, 5.2, 9.5);
+  addWall(-20.6, 11, 0.6, 5.2, 9.5);
+  const seaWindowBackdrop = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 4.5),
+    new THREE.MeshBasicMaterial({ color: '#38BDF8' })
+  );
+  seaWindowBackdrop.rotation.y = Math.PI / 2;
+  seaWindowBackdrop.position.set(-22.2, 2.5, 0);
+  bungalowGroup.add(seaWindowBackdrop);
+  // Veranda French glass panes & balustrade rail
+  const westGlass = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.8, 12.6), glassMat);
+  westGlass.position.set(-20.4, 2.5, 0);
+  bungalowGroup.add(westGlass);
+  addCollider(colliders, -20.6, 0, 0.5, 15.8);
+
+  // Subtle interior room archway columns (wide walk-through openings)
+  [-6.5, 6.5].forEach((px) => {
+    const colN = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 5.2, 12), warmWallMat);
+    colN.position.set(px, 2.6, -3.5);
+    bungalowGroup.add(colN);
+    addCollider(colliders, px, -3.5, 0.4, 0.4);
+  });
+
+  // 1. GRAND LIVING LOUNGE & CHANDELIER (Center-West: -4, 0)
+  const mainRug = new THREE.Mesh(
+    new THREE.PlaneGeometry(9.2, 6.4),
+    new THREE.MeshStandardMaterial({ map: rugTex, roughness: 0.9 })
+  );
+  mainRug.rotation.x = -Math.PI / 2;
+  mainRug.position.set(-3.5, 0.025, 0);
+  bungalowGroup.add(mainRug);
+
+  // Plush L-Shaped Velvet Sofa + Cushions
+  const sofaBase1 = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.52, 1.35), creamVelvetMat);
+  sofaBase1.position.set(-3.5, 0.26, -2.1);
+  sofaBase1.castShadow = true;
+  const sofaBack1 = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.65, 0.32), creamVelvetMat);
+  sofaBack1.position.set(-3.5, 0.68, -2.65);
+  const sofaBase2 = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.52, 3.8), creamVelvetMat);
+  sofaBase2.position.set(-6.2, 0.26, -0.4);
+  sofaBase2.castShadow = true;
+  const sofaBack2 = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.65, 3.8), creamVelvetMat);
+  sofaBack2.position.set(-6.75, 0.68, -0.4);
+  bungalowGroup.add(sofaBase1, sofaBack1, sofaBase2, sofaBack2);
+  addCollider(colliders, -3.5, -2.1, 2.4, 0.75);
+  addCollider(colliders, -6.2, -0.4, 0.75, 1.9);
+
+  [-4.9, -3.5, -2.1].forEach((cx) => {
+    const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 0.22), accentVelvetMat);
+    cushion.position.set(cx, 0.72, -2.36);
+    cushion.rotation.x = -0.18;
+    bungalowGroup.add(cushion);
+  });
+
+  // Brass & Glass Coffee Table with Chai Pot Service
+  const coffeeBase = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.38, 1.25), teakMat);
+  coffeeBase.position.set(-3.1, 0.2, 0.15);
+  const coffeeGlass = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.06, 1.38), glassMat);
+  coffeeGlass.position.set(-3.1, 0.44, 0.15);
+  const teaTray = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.34, 0.04, 16), brassMat);
+  teaTray.position.set(-3.1, 0.49, 0.15);
+  const teapot = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), brassMat);
+  teapot.position.set(-3.18, 0.62, 0.15);
+  bungalowGroup.add(coffeeBase, coffeeGlass, teaTray, teapot);
+  addCollider(colliders, -3.1, 0.15, 1.2, 0.7);
+
+  // Two Upholstered Armchairs facing Sofa
+  [-1.2, 0.1].forEach((ax) => {
+    const chair = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.58, 1.1), creamVelvetMat);
+    chair.position.set(ax, 0.29, 1.85);
+    const cBack = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.24), creamVelvetMat);
+    cBack.position.set(ax, 0.68, 2.3);
+    bungalowGroup.add(chair, cBack);
+    addCollider(colliders, ax, 1.95, 0.65, 0.65);
+  });
+
+  // Hanging Brass & Crystal Chandelier above Living Lounge
+  const chandRod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.3, 8), brassMat);
+  chandRod.position.set(-3.1, 4.75, -0.2);
+  const chandRing = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.06, 8, 24), brassMat);
+  chandRing.rotation.x = Math.PI / 2;
+  chandRing.position.set(-3.1, 4.1, -0.2);
+  bungalowGroup.add(chandRod, chandRing);
+  for (let b = 0; b < 6; b++) {
+    const a = (b / 6) * Math.PI * 2;
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), lampGlowMat);
+    bulb.position.set(-3.1 + Math.cos(a) * 0.95, 4.22, -0.2 + Math.sin(a) * 0.95);
+    bungalowGroup.add(bulb);
+  }
+
+  // Indoor Brass Planters with Lush Potted Plants
+  [
+    [-17.5, -4.5],
+    [-17.5, 4.5],
+    [-4.8, 13.8],
+    [4.8, 13.8],
+  ].forEach(([px, pz]) => {
+    const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.34, 0.75, 12), brassMat);
+    pot.position.set(px, 0.375, pz);
+    const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.75, 1), plantLeafMat);
+    foliage.position.set(px, 1.35, pz);
+    bungalowGroup.add(pot, foliage);
+  });
+
+  // Interactive Living Lounge Zone (Chai / Comms / Summoned Leader Seating Area)
+  const loungeBeacon = createBeaconRing('#F59E0B');
+  loungeBeacon.position.set(-3.2, 0.04, 3.8);
+  bungalowGroup.add(loungeBeacon);
+  clickableMeshes.push(coffeeBase, sofaBase1, loungeBeacon);
+  zones.push({
+    id: 'bungalow_lounge',
+    position: new THREE.Vector3(-3.2, 0, 3.8),
+    radius: 3.2,
+    label: 'Living Lounge & Chai Area',
+    subtitle: 'Check Leader Messages, Social Media & Host Visiting Party Leaders',
+    actionType: 'open_comms',
+    roomName: 'Main Living Lounge',
+  });
+
+  // 2. EXECUTIVE STUDY & MAHARASHTRA LIBRARY (North-West: -13, -10)
+  const studyDesk = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.86, 1.7), teakMat);
+  studyDesk.position.set(-13, 0.43, -10.5);
+  studyDesk.castShadow = true;
+  const deskLamp = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.3, 12), lampGlowMat);
+  deskLamp.position.set(-11.6, 1.25, -10.5);
+  const monitor = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 0.65, 0.08),
+    new THREE.MeshStandardMaterial({ color: '#0F172A', emissive: '#38BDF8', emissiveIntensity: 0.3 })
+  );
+  monitor.position.set(-13, 1.22, -10.9);
+  const bookshelf = new THREE.Mesh(new THREE.BoxGeometry(6.4, 3.4, 0.75), teakMat);
+  bookshelf.position.set(-13, 1.7, -14.8);
+  const mapBoard = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.2, 2.7),
+    new THREE.MeshBasicMaterial({ map: wallMapTex })
+  );
+  mapBoard.position.set(0, 2.75, -15.2);
+  bungalowGroup.add(studyDesk, deskLamp, monitor, bookshelf, mapBoard);
+  addCollider(colliders, -13, -10.5, 2.0, 0.95);
+  addCollider(colliders, -13, -14.8, 3.3, 0.5);
+
+  const studyBeacon = createBeaconRing('#3B82F6');
+  studyBeacon.position.set(-13, 0.04, -7.8);
+  bungalowGroup.add(studyBeacon);
+  clickableMeshes.push(studyDesk, mapBoard, studyBeacon);
+  zones.push({
+    id: 'bungalow_study',
+    position: new THREE.Vector3(-13, 0, -7.8),
+    radius: 3.1,
+    label: 'Private Study & Strategy Desk',
+    subtitle: 'Manage Party Leaders, Cabinet & State Governance',
+    actionType: 'open_party',
+    roomName: 'Private Executive Study',
+  });
+
+  // 3. MASTER BEDROOM SUITE (North-East: 13, -10)
+  const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.55, 4.4), teakMat);
+  bedFrame.position.set(13, 0.275, -11.5);
+  const mattress = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.35, 4.1), creamVelvetMat);
+  mattress.position.set(13, 0.68, -11.4);
+  const headboard = new THREE.Mesh(new THREE.BoxGeometry(3.9, 1.8, 0.28), accentVelvetMat);
+  headboard.position.set(13, 1.1, -13.7);
+  const wardrobe = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.5, 4.8), teakMat);
+  wardrobe.position.set(19.6, 1.75, -10.2);
+  [-10.6, 15.4].forEach((nx) => {
+    const nightTable = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.7, 0.8), teakMat);
+    nightTable.position.set(nx > 0 ? 15.6 : 10.4, 0.35, -13.1);
+    const nLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 0.38, 12), lampGlowMat);
+    nLamp.position.set(nx > 0 ? 15.6 : 10.4, 0.92, -13.1);
+    bungalowGroup.add(nightTable, nLamp);
+  });
+  bungalowGroup.add(bedFrame, mattress, headboard, wardrobe);
+  addCollider(colliders, 13, -11.5, 2.0, 2.3);
+  addCollider(colliders, 19.6, -10.2, 0.65, 2.5);
+
+  // 4. FORMAL DINING & CONSULTATION WING (South-East: 11.5, 6.2)
+  const diningRug = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.2, 5.2),
+    new THREE.MeshStandardMaterial({ map: rugTex, roughness: 0.9 })
+  );
+  diningRug.rotation.x = -Math.PI / 2;
+  diningRug.position.set(11.5, 0.025, 6.2);
+  const diningTable = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.88, 2.0), teakMat);
+  diningTable.position.set(11.5, 0.44, 6.2);
+  diningTable.castShadow = true;
+  const centerpiece = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.24, 0.26, 12), brassMat);
+  centerpiece.position.set(11.5, 0.98, 6.2);
+  bungalowGroup.add(diningRug, diningTable, centerpiece);
+  addCollider(colliders, 11.5, 6.2, 2.4, 1.1);
+
+  for (let s = -1; s <= 1; s++) {
+    [-1.4, 1.4].forEach((dz) => {
+      const chair = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.95, 0.65), creamVelvetMat);
+      chair.position.set(11.5 + s * 1.35, 0.475, 6.2 + dz);
+      bungalowGroup.add(chair);
+    });
+  }
+
+  const diningBeacon = createBeaconRing('#0EA5E9');
+  diningBeacon.position.set(11.5, 0.04, 2.8);
+  bungalowGroup.add(diningBeacon);
+  clickableMeshes.push(diningTable, diningBeacon);
+  zones.push({
+    id: 'bungalow_dining',
+    position: new THREE.Vector3(11.5, 0, 2.8),
+    radius: 3.1,
+    label: 'Bungalow Consultation Dining',
+    subtitle: 'Alliance Talks, CM Cabinet & Coalition Strategy',
+    actionType: 'open_alliance',
+    roomName: 'Formal Dining & Consultation Hall',
+  });
+
+  // 5. MAIN FOYER EXIT DOOR TO MUMBAI DRIVEWAY (South-Center: 0, 14.0)
+  const exitBeacon = createBeaconRing('#22C55E');
+  exitBeacon.position.set(0, 0.05, 14.0);
+  bungalowGroup.add(exitBeacon);
+  clickableMeshes.push(exitBeacon);
+  zones.push({
+    id: 'bungalow_exit_door',
+    position: new THREE.Vector3(0, 0, 14.0),
+    radius: 3.2,
+    label: 'Step Out to Bungalow Driveway',
+    subtitle: 'Exit onto Marine Drive & Mumbai Civic District (E)',
+    actionType: 'exit_bungalow',
+    roomName: 'Grand Residence Foyer',
+  });
+
+  return { bungalowGroup, colliders, zones, clickableMeshes };
 }

@@ -356,3 +356,152 @@ export function createPoliceUniformTexture(maxAniso: number): THREE.CanvasTextur
   return setupCanvasTexture(canvas, maxAniso, 1, 1);
 }
 
+export function createWoodParquetTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#7C5338';
+  ctx.fillRect(0, 0, 256, 256);
+
+  const plankH = 32;
+  const tones = ['#7C5338', '#8B5E3C', '#6E472D', '#936642'];
+  for (let row = 0; row < 8; row++) {
+    const offset = (row % 2) * 64;
+    for (let col = -1; col < 3; col++) {
+      ctx.fillStyle = tones[(row * 3 + col + 4) % tones.length];
+      ctx.fillRect(col * 128 + offset + 1, row * plankH + 1, 126, plankH - 2);
+
+      // Subtle wood grain lines
+      ctx.fillStyle = 'rgba(42, 24, 12, 0.14)';
+      ctx.fillRect(col * 128 + offset + 8, row * plankH + 9, 110, 2);
+      ctx.fillRect(col * 128 + offset + 14, row * plankH + 20, 95, 1.5);
+    }
+  }
+
+  return setupCanvasTexture(canvas, maxAniso, 4, 4);
+}
+
+export function createMarbleTileTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#F5F1E8';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Delicate marble veins
+  ctx.strokeStyle = 'rgba(180, 165, 145, 0.35)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 10; i++) {
+    ctx.beginPath();
+    ctx.moveTo((i * 47) % 256, 0);
+    ctx.bezierCurveTo((i * 83) % 256, 85, (i * 129) % 256, 170, (i * 71 + 60) % 256, 256);
+    ctx.stroke();
+  }
+
+  // Tile grout lines
+  ctx.strokeStyle = 'rgba(148, 138, 122, 0.32)';
+  ctx.lineWidth = 2;
+  for (let p = 0; p <= 256; p += 64) {
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, 256);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(256, p);
+    ctx.stroke();
+  }
+
+  return setupCanvasTexture(canvas, maxAniso, 5, 4);
+}
+
+export function createPersianRugTexture(maxAniso: number, accentColor = '#F59E0B'): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#6B1D28';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Outer gold border
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(14, 14, 228, 228);
+
+  // Inner cream border
+  ctx.strokeStyle = '#FDE68A';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(28, 28, 200, 200);
+
+  // Central medallion diamond
+  ctx.fillStyle = '#8C2736';
+  ctx.beginPath();
+  ctx.moveTo(128, 54);
+  ctx.lineTo(194, 128);
+  ctx.lineTo(128, 202);
+  ctx.lineTo(62, 128);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#FCD34D';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Inner rosette
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath();
+  ctx.arc(128, 128, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  return setupCanvasTexture(canvas, maxAniso, 1, 1);
+}
+
+export function createMaharashtraWallMapTexture(maxAniso: number, partyShortName: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 288;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1B2432';
+  ctx.fillRect(0, 0, 512, 288);
+
+  ctx.strokeStyle = '#D97706';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, 492, 268);
+
+  // Stylized Maharashtra silhouette
+  ctx.fillStyle = '#F59E0B';
+  ctx.beginPath();
+  ctx.moveTo(118, 214);
+  ctx.lineTo(110, 138);
+  ctx.lineTo(148, 84);
+  ctx.lineTo(245, 76);
+  ctx.lineTo(395, 68);
+  ctx.lineTo(418, 118);
+  ctx.lineTo(366, 154);
+  ctx.lineTo(295, 194);
+  ctx.lineTo(212, 224);
+  ctx.lineTo(154, 244);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('MAHARASHTRA · 36 DISTRICTS', 256, 146);
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText(`${partyShortName.toUpperCase()} OFFICIAL RESIDENCE`, 256, 46);
+
+  return setupCanvasTexture(canvas, maxAniso, 1, 1);
+}
+
+

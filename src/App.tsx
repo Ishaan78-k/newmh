@@ -4,6 +4,7 @@ import { CandidateCampaignModal } from './components/CandidateCampaignModal';
 import { ForcedResignationModal } from './components/ForcedResignationModal';
 import { ActivePanelId, GameHUD } from './components/GameHUD';
 import { GovernmentCabinetModal } from './components/GovernmentCabinetModal';
+import { LeaderVisitModal } from './components/LeaderVisitModal';
 import { LiveCountingBroadcast } from './components/LiveCountingBroadcast';
 import { ManifestoNewsHistoryModal } from './components/ManifestoNewsHistoryModal';
 import { PartyManagementModal } from './components/PartyManagementModal';
@@ -21,6 +22,7 @@ import {
   issuePoliceOrder,
   NewCampaignConfig,
   reportPlayerCriminalOffense,
+  resolveLeaderConversation,
 } from './engine/simulation';
 import {
   autosaveGame,
@@ -34,6 +36,7 @@ import {
   CriminalOffenseType,
   GameState,
   InteractiveTargetInfo,
+  Politician,
   ProtestLocationId,
   SaveSlotMetadata,
 } from './types/game';
@@ -87,6 +90,14 @@ function AppContent() {
   const [convoyActive, setConvoyActive] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+      'ontouchstart' in window ||
+      (navigator.maxTouchPoints ?? 0) > 0
+    );
+  });
   const prevGovSecurityRef = useRef<{ cm: boolean; mayor: boolean }>({ cm: false, mayor: false });
 
   const gameStateRef = useRef<GameState | null>(null);
@@ -116,13 +127,26 @@ function AppContent() {
     switch (target.actionType) {
       case 'enter_hq':
         worldRef.current?.setWorldZone('party_hq_interior');
-        setGameState((prev) => (prev ? { ...prev, worldZone: 'party_hq_interior' } : prev));
+        setGameState((prev) => (prev ? { ...prev, worldZone: 'party_hq_interior', visitingLeader: null } : prev));
         showToast('Entered Party Headquarters 3D Interior');
         break;
       case 'exit_hq':
         worldRef.current?.setWorldZone('mumbai_city');
-        setGameState((prev) => (prev ? { ...prev, worldZone: 'mumbai_city' } : prev));
+        setGameState((prev) => (prev ? { ...prev, worldZone: 'mumbai_city', visitingLeader: null } : prev));
         showToast('Stepped out to Mumbai Civic District');
+        break;
+      case 'enter_bungalow':
+        worldRef.current?.setWorldZone('living_bungalow_interior');
+        setGameState((prev) => (prev ? { ...prev, worldZone: 'living_bungalow_interior', visitingLeader: null } : prev));
+        showToast('Entered Official Sea-View Living Bungalow');
+        break;
+      case 'exit_bungalow':
+        worldRef.current?.setWorldZone('mumbai_city');
+        setGameState((prev) => (prev ? { ...prev, worldZone: 'mumbai_city', visitingLeader: null } : prev));
+        showToast('Stepped out to Living Bungalow Driveway');
+        break;
+      case 'talk_visiting_leader':
+        setActivePanel('leader_call');
         break;
       case 'open_party':
         setActivePanel('party');
@@ -195,6 +219,15 @@ function AppContent() {
         soundEngine.playGavel();
         setGameState((prev) => (prev ? executeForcedResignation(prev) : prev));
         showToast('Citizens surrounded civic HQ demanding resignation — FORCED TO RESIGN!');
+      },
+      onSummonedLeaderArrived: (leaderName) => {
+        soundEngine.playClick();
+        setGameState((prev) =>
+          prev && prev.visitingLeader
+            ? { ...prev, visitingLeader: { ...prev.visitingLeader, status: 'arrived' } }
+            : prev
+        );
+        showToast(`${leaderName} arrived in their car! Press E or tap Talk Now to meet.`);
       },
       onWebGLContextError: (msg) => setWebglError(msg),
     });
@@ -325,15 +358,29 @@ function AppContent() {
   const handleToggleWorldZone = () => {
     if (!gameState) return;
     soundEngine.playClick();
-    const nextZone = gameState.worldZone === 'mumbai_city' ? 'party_hq_interior' : 'mumbai_city';
+    const nextZone = gameState.worldZone === 'party_hq_interior' ? 'mumbai_city' : 'party_hq_interior';
     worldRef.current?.setWorldZone(nextZone);
-    setGameState((prev) => (prev ? { ...prev, worldZone: nextZone } : prev));
+    setGameState((prev) => (prev ? { ...prev, worldZone: nextZone, visitingLeader: null } : prev));
+  };
+
+  const handleEnterBungalow = () => {
+    if (!gameState) return;
+    soundEngine.playClick();
+    const nextZone =
+      gameState.worldZone === 'living_bungalow_interior' ? 'mumbai_city' : 'living_bungalow_interior';
+    worldRef.current?.setWorldZone(nextZone);
+    setGameState((prev) => (prev ? { ...prev, worldZone: nextZone, visitingLeader: null } : prev));
+    showToast(
+      nextZone === 'living_bungalow_interior'
+        ? 'Entered Official Sea-View Living Bungalow Interior'
+        : 'Stepped out to Living Bungalow Driveway'
+    );
   };
 
   const handleTeleportLandmark = (zoneId: string) => {
     soundEngine.playClick();
     worldRef.current?.teleportToLandmark(zoneId);
-    setGameState((prev) => (prev ? { ...prev, worldZone: 'mumbai_city' } : prev));
+    setGameState((prev) => (prev ? { ...prev, worldZone: 'mumbai_city', visitingLeader: null } : prev));
   };
 
   const handleToggleVehicle = () => {
@@ -477,6 +524,71 @@ function AppContent() {
     );
   }, [updateGameState]);
 
+  const handleSummonLeader = useCallback(
+    (pol: Politician) => {
+      if (!gameStateRef.current) return;
+      const party = gameStateRef.current.parties[gameStateRef.current.playerPartyId];
+      soundEngine.playClick();
+      setActivePanel(null);
+      setGameState((prev) =>
+        prev
+          ? {
+              ...prev,
+              visitingLeader: {
+                politicianId: pol.id,
+                status: 'arriving',
+                topic:
+                  pol.loyalty < 45
+                    ? 'Urgent Faction & Loyalty Talks'
+                    : 'District Strategy Consultation',
+              },
+            }
+          : prev
+      );
+      worldRef.current?.summonPartyLeader(pol.fullName, party?.primaryColor || '#F97316');
+      showToast(`Called ${pol.fullName} — their vehicle is arriving now!`);
+    },
+    [showToast]
+  );
+
+  const handleResolveLeaderConversation = useCallback(
+    (
+      politicianId: string,
+      choiceId: 'grant_support' | 'assure_post' | 'tea_consultation' | 'reprimand'
+    ) => {
+      soundEngine.playClick();
+      let summaryMsg = '';
+      let splitHappened = false;
+      updateGameState((prev) => {
+        const res = resolveLeaderConversation(prev, politicianId, choiceId);
+        summaryMsg = res.summary;
+        splitHappened = Boolean(res.splitRecord);
+        return res.nextState;
+      });
+      worldRef.current?.dismissSummonedLeader();
+      setActivePanel(null);
+      if (splitHappened) {
+        soundEngine.playGavel();
+      }
+      if (summaryMsg) {
+        showToast(summaryMsg);
+      }
+    },
+    [updateGameState, showToast]
+  );
+
+  const handleDismissVisitor = useCallback(() => {
+    soundEngine.playClick();
+    worldRef.current?.dismissSummonedLeader();
+    setGameState((prev) => (prev ? { ...prev, visitingLeader: null } : prev));
+    setActivePanel(null);
+    showToast('Visitor departed in their vehicle.');
+  }, [showToast]);
+
+  const handleTouchMove = useCallback((x: number, y: number, sprint = false) => {
+    worldRef.current?.setTouchMoveInput(x, y, sprint);
+  }, []);
+
   return (
     <div className="relative w-full h-full bg-slate-950 overflow-hidden select-none">
       {/* Isolated 3D WebGL Viewport Container */}
@@ -505,6 +617,10 @@ function AppContent() {
             inVehicle={inVehicle}
             vehicleTransitioning={vehicleTransitioning}
             convoyActive={convoyActive}
+            touchControlsEnabled={touchControlsEnabled}
+            onToggleTouchControls={() => setTouchControlsEnabled((v) => !v)}
+            onTouchMove={handleTouchMove}
+            onEnterBungalow={handleEnterBungalow}
             onOpenPanel={(panel, nextCommsTab) => {
               soundEngine.playClick();
               if (panel === 'government') {
@@ -591,6 +707,16 @@ function AppContent() {
               state={gameState}
               initialTab={commsTab}
               onUpdateState={updateGameState}
+              onClose={() => setActivePanel(null)}
+            />
+          )}
+
+          {activePanel === 'leader_call' && (
+            <LeaderVisitModal
+              state={gameState}
+              onSummonLeader={handleSummonLeader}
+              onResolveConversation={handleResolveLeaderConversation}
+              onDismissVisitor={handleDismissVisitor}
               onClose={() => setActivePanel(null)}
             />
           )}

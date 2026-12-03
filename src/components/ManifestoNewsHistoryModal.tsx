@@ -90,23 +90,23 @@ export const ManifestoNewsHistoryModal: React.FC<ManifestoNewsHistoryModalProps>
     .slice(0, 28);
 
   return (
-    <div className="fixed inset-0 z-30 bg-slate-950/90 flex items-center justify-center p-4">
-      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-6xl h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-30 bg-slate-950/90 flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-6xl h-[94dvh] sm:h-[88vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div>
-            <h2 className="text-lg font-bold text-white">Manifesto, Newsroom, Relationships & Election History</h2>
-            <p className="text-xs text-slate-400">
+            <h2 className="text-base sm:text-lg font-bold text-white">Manifesto, Newsroom, Relationships & Election History</h2>
+            <p className="text-[11px] sm:text-xs text-slate-400">
               All headlines and events represent fictional simulation scenarios generated inside Maharashtra Rajniti 3D.
             </p>
           </div>
-          <button onClick={onClose} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer">
+          <button onClick={onClose} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="px-6 py-3 border-b border-slate-800 bg-slate-900/40 flex flex-wrap gap-1.5 shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 sm:py-3 border-b border-slate-800 bg-slate-900/40 flex flex-nowrap sm:flex-wrap overflow-x-auto gap-1.5 shrink-0">
           {[
             { id: 'news', label: 'Newsroom & Party Events', icon: Newspaper },
             { id: 'manifesto', label: 'Party Manifesto', icon: BookOpen },

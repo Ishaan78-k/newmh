@@ -69,16 +69,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <div className="absolute inset-0 bg-gradient-to-r from-slate-950/92 via-slate-950/65 to-slate-950/20 pointer-events-none" />
 
       {/* Top minimal disclaimer bar */}
-      <div className="relative z-10 flex items-center justify-between px-8 pt-6 text-xs text-slate-300">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-8 pt-4 sm:pt-6 text-[11px] sm:text-xs text-slate-300">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
           <span>Fictional Maharashtra Political Party Simulator · Vidhan Sabha · Lok Sabha · BMC</span>
         </div>
-        <span className="font-mono-tabular text-slate-400">3D WebGL Simulation</span>
+        <span className="hidden sm:inline font-mono-tabular text-slate-400">3D WebGL Simulation</span>
       </div>
 
       {/* Center Stage: Title Lockup OR Campaign Setup */}
-      <div className="relative z-10 px-8 lg:px-14 my-auto max-w-6xl w-full pointer-events-auto">
+      <div className="relative z-10 px-4 sm:px-8 lg:px-14 my-auto max-w-6xl w-full pointer-events-auto overflow-y-auto max-h-[84dvh] py-2">
         {!setupOpen ? (
           <div className="max-w-xl space-y-6">
             {/* Bespoke SVG Architectural Crest + Title Lockup */}
@@ -164,7 +164,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         ) : (
           <form
             onSubmit={handleLaunch}
-            className="bg-slate-950/95 border border-slate-800 rounded-xl p-6 max-w-4xl shadow-2xl space-y-5 max-h-[82vh] overflow-y-auto"
+            className="bg-slate-950/95 border border-slate-800 rounded-xl p-4 sm:p-6 max-w-4xl shadow-2xl space-y-5 max-h-[82dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div>

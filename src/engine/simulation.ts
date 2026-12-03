@@ -1,4 +1,5 @@
 import {
+  createUniquePoliticianName,
   generateBMCWards,
   generateLokSabhaConstituencies,
   generateProceduralPoliticiansForRoster,
@@ -6,6 +7,8 @@ import {
   INITIAL_PARTIES,
   INITIAL_POLITICIANS,
   MAHARASHTRA_MINISTRIES,
+  seededRandom,
+  slugifyId,
 } from '../data/maharashtraData';
 import {
   AllianceAgreement,
@@ -29,6 +32,7 @@ import {
   NewsItem,
   Party,
   PartyEvent,
+  PartySplitRecord,
   PartySymbolId,
   Politician,
   ProtestLocationId,
@@ -253,6 +257,8 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     socialFeed: [],
     criminalCase: null,
     criminalHistory: [],
+    partySplits: [],
+    visitingLeader: null,
     worldZone: 'mumbai_city',
   };
 
@@ -337,13 +343,62 @@ function getPoolByParty(politicians: Record<string, Politician>, partyId: string
   return Object.values(politicians).filter((p) => p.partyId === partyId && p.status === 'active');
 }
 
+function mintUniqueCandidate(
+  state: GameState,
+  usedNames: Set<string>,
+  partyId: string,
+  district: string,
+  constituencyId: string,
+  seedNum: number,
+  electionType: ElectionType
+): Politician {
+  const rand = seededRandom(seedNum);
+  const party = state.parties[partyId];
+  const isFemale = seedNum % 3 === 1;
+  const fullName = createUniquePoliticianName(usedNames, isFemale, rand);
+  const skins = ['#E0B899', '#D4A373', '#C68B59', '#B87A4B'];
+  const id = `pol_uniq_${partyId}_${electionType}_${constituencyId}_${seedNum % 99999}`;
+  const pol: Politician = {
+    id,
+    fullName,
+    avatarBg: '#1E293B',
+    avatarSkin: skins[seedNum % skins.length],
+    avatarAttire: isFemale ? 'saree' : seedNum % 2 === 0 ? 'kurta_jacket' : 'kurta_scarf',
+    hasGlasses: seedNum % 5 === 0,
+    partyId,
+    position: electionType === 'bmc' ? 'Corporator' : electionType === 'lok_sabha' ? 'MP' : 'MLA',
+    district,
+    constituencyId,
+    popularity: Math.round(48 + rand() * 32),
+    experience: Math.round(40 + rand() * 42),
+    leadership: Math.round(46 + rand() * 34),
+    publicImage: Math.round(50 + rand() * 32),
+    campaignStrength: Math.round(48 + rand() * 32),
+    loyalty: Math.round(62 + rand() * 32),
+    localInfluence: Math.round(52 + rand() * 34),
+    cabinetExperience: Math.round(15 + rand() * 45),
+    relationshipWithPlayer: 55,
+    status: 'active',
+    previousWins: Math.floor(rand() * 2),
+    bio: `${party?.shortName || 'Party'} constituency nominee representing ${district}.`,
+  };
+  state.politicians[id] = pol;
+  return pol;
+}
+
 export function seedAiTicketsForAllElections(state: GameState): void {
+  const usedNames = new Set<string>(Object.values(state.politicians).map((p) => p.fullName));
   const types: ElectionType[] = ['vidhan_sabha', 'lok_sabha', 'bmc'];
+  let seedCounter = 71001;
+
   for (const type of types) {
     const seats = state.constituencies[type];
     const poolByParty: Record<string, Politician[]> = {};
+    const usedInElectionByParty: Record<string, Set<string>> = {};
+
     for (const pid of Object.keys(state.parties)) {
       poolByParty[pid] = getPoolByParty(state.politicians, pid);
+      usedInElectionByParty[pid] = new Set<string>();
     }
 
     for (const c of seats) {
@@ -353,10 +408,20 @@ export function seedAiTicketsForAllElections(state: GameState): void {
       for (const pid of Object.keys(state.parties)) {
         if (pid === state.playerPartyId) continue;
         const pool = poolByParty[pid];
-        if (pool.length === 0) continue;
-        // Pick matching district politician if available
-        const local = pool.find((p) => p.district === c.district) || pool[(c.number + pid.length) % pool.length];
-        state.allPartyTickets[type][c.id][pid] = local.id;
+        const usedSet = usedInElectionByParty[pid];
+
+        // Prefer unused district-matched leader first, then any unused leader in party, else mint a unique candidate
+        let chosen =
+          pool.find((p) => !usedSet.has(p.id) && p.district === c.district) ||
+          pool.find((p) => !usedSet.has(p.id));
+
+        if (!chosen) {
+          chosen = mintUniqueCandidate(state, usedNames, pid, c.district, c.id, seedCounter++, type);
+          pool.push(chosen);
+        }
+
+        usedSet.add(chosen.id);
+        state.allPartyTickets[type][c.id][pid] = chosen.id;
       }
     }
   }
@@ -550,24 +615,32 @@ export function assignPlayerTicket(
 export function autoAssignPlayerTickets(state: GameState, electionType: ElectionType): { nextState: GameState; assignedCount: number } {
   const next = structuredClone(state);
   const seats = next.constituencies[electionType];
-  const playerPool = getPoolByParty(next.politicians, next.playerPartyId).sort(
-    (a, b) => b.popularity + b.localInfluence - (a.popularity + a.localInfluence)
-  );
+  const usedNames = new Set<string>(Object.values(next.politicians).map((p) => p.fullName));
+  const usedInThisElection = new Set<string>(Object.values(next.tickets[electionType]));
+  const playerPool = getPoolByParty(next.politicians, next.playerPartyId)
+    .filter((p) => p.id !== 'pol_player_president')
+    .sort((a, b) => b.popularity + b.localInfluence - (a.popularity + a.localInfluence));
 
   let assignedCount = 0;
+  let seedCounter = 95001 + next.day * 300;
+
   for (let i = 0; i < seats.length; i++) {
     const c = seats[i];
     if (next.tickets[electionType][c.id]) continue;
     const allocatedTo = getAllianceAllocatedPartyForSeat(next, electionType, c.id);
     if (allocatedTo && allocatedTo !== next.playerPartyId) continue;
 
-    // Find best district match or rotate strong bench candidate / create constituency nominee
-    const localMatch = playerPool.find((p) => p.district === c.district && p.id !== 'pol_player_president');
-    let chosen = localMatch || playerPool[i % Math.max(1, playerPool.length)];
+    // Assign an unused candidate so NO candidate name ever repeats across assembly seats!
+    let chosen =
+      playerPool.find((p) => !usedInThisElection.has(p.id) && p.district === c.district) ||
+      playerPool.find((p) => !usedInThisElection.has(p.id));
+
     if (!chosen) {
-      chosen = Object.values(next.politicians)[0];
+      chosen = mintUniqueCandidate(next, usedNames, next.playerPartyId, c.district, c.id, seedCounter++, electionType);
+      playerPool.push(chosen);
     }
 
+    usedInThisElection.add(chosen.id);
     next.tickets[electionType][c.id] = chosen.id;
     if (!next.allPartyTickets[electionType][c.id]) next.allPartyTickets[electionType][c.id] = {};
     next.allPartyTickets[electionType][c.id][next.playerPartyId] = chosen.id;
@@ -1757,6 +1830,7 @@ export function resolvePartyEvent(state: GameState, eventId: string, choiceIdx: 
       (p) => p.partyId === next.playerPartyId && p.id !== 'pol_player_president' && p.status === 'active'
     );
     if (upsetLeader) {
+      upsetLeader.relationshipWithPlayer = Math.max(-100, upsetLeader.relationshipWithPlayer - 14);
       queueCandidateGrievance(
         next,
         upsetLeader,
@@ -1765,6 +1839,7 @@ export function resolvePartyEvent(state: GameState, eventId: string, choiceIdx: 
         `Harsh HQ Party Decision`
       );
     }
+    checkAndTriggerPartySplit(next);
   }
 
   return next;
@@ -2030,6 +2105,7 @@ export function issuePoliceOrder(
     );
   }
 
+  checkAndTriggerPartySplit(next);
   return next;
 }
 
@@ -2285,6 +2361,17 @@ export function resolveCandidateGrievance(
   msg.status = 'rejected_defected';
   msg.defectedToPartyId = newPartyId;
   msg.resolutionSummary = `${pol.fullName} rejected "${opt.label}", resigned from ${playerParty.shortName}, and joined ${newPartyShort}!`;
+
+  // Lower morale across nearby senior leaders when one defects — multiple unhappy senior leaders can spark a Shiv Sena-style split!
+  for (const colleague of Object.values(next.politicians)) {
+    if (colleague.partyId === next.playerPartyId && colleague.id !== 'pol_player_president' && colleague.status === 'active') {
+      if (colleague.district === pol.district || colleague.loyalty < 65) {
+        colleague.loyalty = Math.max(12, colleague.loyalty - 10);
+        colleague.relationshipWithPlayer = Math.max(-100, colleague.relationshipWithPlayer - 14);
+      }
+    }
+  }
+  checkAndTriggerPartySplit(next);
 
   return { nextState: next, agreed: false, summary: msg.resolutionSummary };
 }
@@ -2598,6 +2685,291 @@ export function acceptForcedResignationAndAppointCaretaker(state: GameState): Ga
   }
 
   return next;
+}
+
+// ==================================================
+// SENIOR LEADER REBELLION -> HISTORIC PARTY SPLIT (SHIV SENA STYLE)
+// ==================================================
+
+export function getUnhappySeniorLeaders(state: GameState): Politician[] {
+  return Object.values(state.politicians).filter(
+    (p) =>
+      p.partyId === state.playerPartyId &&
+      p.id !== 'pol_player_president' &&
+      p.status === 'active' &&
+      (p.loyalty < 45 || p.relationshipWithPlayer <= -10)
+  );
+}
+
+export function executePartySplit(next: GameState, customTriggerReason?: string): PartySplitRecord | null {
+  if (!next.partySplits) next.partySplits = [];
+  if (next.partySplits.length >= 2) return null;
+
+  const oldParty = next.parties[next.playerPartyId];
+  if (!oldParty) return null;
+
+  const unhappy = getUnhappySeniorLeaders(next).sort(
+    (a, b) => b.leadership + b.popularity - (a.leadership + a.popularity)
+  );
+  if (unhappy.length < 3) return null;
+
+  const rebelChief = unhappy[0];
+  const splitNum = next.partySplits.length + 1;
+  const newPartyId = `split_${slugifyId(oldParty.shortName)}_${splitNum}`;
+  if (next.parties[newPartyId]) return null;
+
+  const surname = rebelChief.fullName.split(' ').slice(-1)[0] || 'Rebel';
+  const isSenaLike =
+    oldParty.id === 'shs' ||
+    oldParty.id === 'ss_ubt' ||
+    /sena/i.test(oldParty.name);
+
+  const newPartyName = isSenaLike
+    ? `Shiv Sena (${surname} Faction)`
+    : `${oldParty.name} (${surname} Faction)`;
+  const newShortName = `${oldParty.shortName.slice(0, 5)}-${surname.slice(0, 2).toUpperCase()}`;
+
+  const altSymbols: PartySymbolId[] = ['shield_star', 'flaming_torch', 'bow_arrow', 'sun_wheel', 'lion_emblem'];
+  const symbolId = altSymbols.find((s) => s !== oldParty.symbolId) || 'shield_star';
+  const altColors = ['#EA580C', '#D97706', '#DC2626', '#7C3AED'];
+  const primaryColor = altColors.find((c) => c.toLowerCase() !== oldParty.primaryColor.toLowerCase()) || '#EA580C';
+
+  const sharePct = Number(Math.max(4.5, oldParty.baseVoteShare * 0.34).toFixed(1));
+  const treasuryTaken = Number((oldParty.treasuryCr * 0.22).toFixed(1));
+  const workersTaken = Math.round(oldParty.workersCount * 0.28);
+  const volunteersTaken = Math.round(oldParty.volunteersCount * 0.26);
+
+  oldParty.baseVoteShare = Number(Math.max(4.0, oldParty.baseVoteShare - sharePct * 0.82).toFixed(1));
+  oldParty.treasuryCr = Number(Math.max(5, oldParty.treasuryCr - treasuryTaken).toFixed(1));
+  oldParty.workersCount = Math.max(3000, oldParty.workersCount - workersTaken);
+  oldParty.volunteersCount = Math.max(1500, oldParty.volunteersCount - volunteersTaken);
+  oldParty.publicTrust = Math.max(12, Number((oldParty.publicTrust - 11.5).toFixed(1)));
+
+  const rebelDistricts = Array.from(new Set(unhappy.map((u) => u.district))).slice(0, 8);
+  const newParty: Party = {
+    id: newPartyId,
+    name: newPartyName,
+    shortName: newShortName,
+    symbolId,
+    primaryColor,
+    secondaryColor: '#0F172A',
+    ideology: oldParty.ideology,
+    baseVoteShare: sharePct,
+    strongRegions: [...oldParty.strongRegions],
+    treasuryCr: Math.max(35, treasuryTaken),
+    workersCount: Math.max(8000, workersTaken),
+    volunteersCount: Math.max(4000, volunteersTaken),
+    publicTrust: 54,
+    officesDistricts: rebelDistricts.length > 0 ? rebelDistricts : [...oldParty.officesDistricts.slice(0, 3)],
+    description: `Breakaway Maharashtra faction led by ${rebelChief.fullName} after historic vertical split from ${oldParty.shortName}.`,
+  };
+  next.parties[newPartyId] = newParty;
+
+  // Move unhappy leaders + sympathetic faction workers/MLAs (~25-35%) into the breakaway party
+  const activeRest = Object.values(next.politicians).filter(
+    (p) =>
+      p.partyId === oldParty.id &&
+      p.id !== 'pol_player_president' &&
+      p.status === 'active' &&
+      !unhappy.some((u) => u.id === p.id) &&
+      p.loyalty < 65
+  );
+  const extraCount = Math.min(activeRest.length, Math.max(4, Math.floor(activeRest.length * 0.28)));
+  const defectingList = [...unhappy, ...activeRest.slice(0, extraCount)];
+  const defectingIds = new Set(defectingList.map((d) => d.id));
+
+  for (const pol of defectingList) {
+    pol.partyId = newPartyId;
+    pol.status = 'active';
+    pol.loyalty = 86;
+    pol.relationshipWithPlayer = -55;
+    if (pol.id === rebelChief.id) {
+      pol.position = 'Party President';
+    }
+  }
+
+  // Transfer tickets held by defecting candidates directly to the breakaway faction!
+  for (const et of ['vidhan_sabha', 'lok_sabha', 'bmc'] as ElectionType[]) {
+    for (const c of next.constituencies[et]) {
+      const parentShare = c.partyStrengths[oldParty.id] || 20;
+      const rebelBoost = defectingList.some((d) => d.district === c.district) ? 1.15 : 0.72;
+      const stolenStrength = Math.round(parentShare * 0.34 * rebelBoost);
+      c.partyStrengths[newPartyId] = Math.max(10, stolenStrength);
+      c.partyStrengths[oldParty.id] = Math.max(8, parentShare - Math.round(stolenStrength * 0.78));
+
+      const assignedPlayerPolId = next.tickets[et][c.id];
+      if (assignedPlayerPolId && defectingIds.has(assignedPlayerPolId)) {
+        delete next.tickets[et][c.id];
+        if (next.allPartyTickets[et][c.id]) {
+          delete next.allPartyTickets[et][c.id][oldParty.id];
+          next.allPartyTickets[et][c.id][newPartyId] = assignedPlayerPolId;
+        }
+      }
+    }
+  }
+
+  // Seed tickets for remaining seats for the newly formed breakaway party
+  seedAiTicketsForAllElections(next);
+
+  // If player runs State Government, trigger floor-test/stability shock
+  if (next.stateGovernment.formed && next.stateGovernment.rulingCoalitionPartyIds.includes(oldParty.id)) {
+    next.stateGovernment.stability = Math.max(18, next.stateGovernment.stability - 26);
+    next.stateGovernment.publicSatisfaction = Math.max(18, next.stateGovernment.publicSatisfaction - 12);
+  }
+
+  const splitRecord: PartySplitRecord = {
+    id: `psplit_${Date.now()}`,
+    day: next.day,
+    originalPartyId: oldParty.id,
+    newPartyId,
+    newPartyName,
+    newPartyShortName: newShortName,
+    rebelLeaderName: rebelChief.fullName,
+    defectedCount: defectingList.length,
+    summary:
+      customTriggerReason ||
+      `${rebelChief.fullName} led ${defectingList.length} unhappy leaders & district cadres out of ${oldParty.shortName} to form ${newPartyName}!`,
+  };
+  next.partySplits.unshift(splitRecord);
+
+  next.protest = {
+    active: true,
+    location: 'party_hq',
+    title: `HISTORIC SPLIT: ${newPartyName} Formed After ${defectingList.length} Leaders Rebel!`,
+    reason: splitRecord.summary,
+    crowdCount: 16,
+    policeCalled: false,
+    currentOrder: 'none',
+    startedDay: next.day,
+  };
+
+  next.news.unshift({
+    id: `news_split_${Date.now()}`,
+    day: next.day,
+    category: 'BREAKING',
+    headline: `MEGA POLITICAL EARTHQUAKE: ${oldParty.shortName} SPLITS! ${rebelChief.fullName} Launches ${newPartyName}`,
+    summary: `${defectingList.length} dissatisfied senior leaders & candidates broke away from ${oldParty.name}, taking organizational booths and assembly strength. (Fictional Simulation)`,
+    isFictionalDisclaimer: true,
+  });
+
+  pushSocialPost(next, {
+    authorName: rebelChief.fullName,
+    handle: `@${rebelChief.fullName.replace(/\s+/g, '')}`,
+    authorType: 'defector',
+    partyId: newPartyId,
+    content: `After senior leaders were repeatedly ignored inside ${oldParty.shortName}, ${defectingList.length} of us are launching ${newPartyName} (${newShortName}) to carry forward true Maharashtra grassroots pride!`,
+    hashtags: ['#PartySplit', `#${newShortName}`, '#MaharashtraPolitics'],
+    sentiment: 'critical',
+  });
+
+  pushSocialPost(next, {
+    authorName: 'Maharashtra Political Desk',
+    handle: '@MahaPolWatch',
+    authorType: 'journalist',
+    content: `DEJA VU IN MUMBAI: Just like famous Maharashtra party splits, ${oldParty.shortName} suffers a vertical rebellion led by ${rebelChief.fullName}. New faction ${newShortName} enters Vidhan Sabha & BMC race!`,
+    hashtags: ['#BreakingNews', '#MumbaiPolitics', '#VidhanSabha'],
+    sentiment: 'neutral',
+  });
+
+  return splitRecord;
+}
+
+export function checkAndTriggerPartySplit(next: GameState): PartySplitRecord | null {
+  const unhappy = getUnhappySeniorLeaders(next);
+  if (unhappy.length >= 3) {
+    return executePartySplit(next);
+  }
+  return null;
+}
+
+// ==================================================
+// SUMMONED LEADER CAR VISIT & PERSONAL CONVERSATION
+// ==================================================
+
+export function resolveLeaderConversation(
+  state: GameState,
+  politicianId: string,
+  choiceId: 'grant_support' | 'assure_post' | 'tea_consultation' | 'reprimand'
+): { nextState: GameState; summary: string; splitRecord: PartySplitRecord | null } {
+  const next = structuredClone(state);
+  const pol = next.politicians[politicianId];
+  const party = next.parties[next.playerPartyId];
+  if (!pol || !party) {
+    return { nextState: state, summary: 'Leader record unavailable.', splitRecord: null };
+  }
+
+  let summary = '';
+  let splitRecord: PartySplitRecord | null = null;
+
+  if (choiceId === 'grant_support') {
+    if (party.treasuryCr < 2.5) {
+      return {
+        nextState: state,
+        summary: 'Insufficient party treasury (needs ₹2.5 Cr) for district development & booth package.',
+        splitRecord: null,
+      };
+    }
+    party.treasuryCr = Number((party.treasuryCr - 2.5).toFixed(1));
+    pol.loyalty = Math.min(100, pol.loyalty + 24);
+    pol.relationshipWithPlayer = Math.min(100, pol.relationshipWithPlayer + 25);
+    party.publicTrust = Math.min(99, Number((party.publicTrust + 1.0).toFixed(1)));
+    for (const c of next.constituencies.vidhan_sabha) {
+      if (c.district === pol.district) {
+        c.campaignBoostByParty[party.id] = (c.campaignBoostByParty[party.id] || 0) + 2.2;
+      }
+    }
+    summary = `Approved ₹2.5 Cr booth & campaign package for ${pol.fullName} in ${pol.district}. Loyalty surged (+24)!`;
+  } else if (choiceId === 'assure_post') {
+    pol.loyalty = Math.min(100, pol.loyalty + 14);
+    pol.relationshipWithPlayer = Math.min(100, pol.relationshipWithPlayer + 16);
+    if (pol.position === 'Party Worker' || pol.position === 'Corporator') {
+      pol.position = 'General Secretary';
+    }
+    summary = `Assured ${pol.fullName} an elevated role and priority ticket review in ${pol.district} (+14 Loyalty).`;
+  } else if (choiceId === 'tea_consultation') {
+    pol.loyalty = Math.min(100, pol.loyalty + 9);
+    pol.relationshipWithPlayer = Math.min(100, pol.relationshipWithPlayer + 12);
+    party.publicTrust = Math.min(99, Number((party.publicTrust + 0.5).toFixed(1)));
+    summary = `Held warm chai & strategy dialogue with ${pol.fullName}. Personal rapport improved (+12 Relationship).`;
+  } else {
+    pol.loyalty = Math.max(8, pol.loyalty - 26);
+    pol.relationshipWithPlayer = Math.max(-100, pol.relationshipWithPlayer - 28);
+    // Also spreads frustration to 2 district allies to model faction unrest!
+    let angeredAllies = 0;
+    for (const p of Object.values(next.politicians)) {
+      if (
+        p.partyId === next.playerPartyId &&
+        p.id !== 'pol_player_president' &&
+        p.id !== pol.id &&
+        p.status === 'active' &&
+        angeredAllies < 2 &&
+        p.loyalty < 78
+      ) {
+        p.loyalty = Math.max(12, p.loyalty - 22);
+        p.relationshipWithPlayer = Math.max(-100, p.relationshipWithPlayer - 24);
+        angeredAllies++;
+      }
+    }
+    summary = `Sternly reprimanded ${pol.fullName}. Discontent spiked across senior leaders (-26 Loyalty)!`;
+    splitRecord = checkAndTriggerPartySplit(next);
+  }
+
+  // Clear any unread grievance message from this leader if we appeased them
+  if (choiceId !== 'reprimand' && Array.isArray(next.candidateMessages)) {
+    for (const msg of next.candidateMessages) {
+      if (msg.politicianId === politicianId && msg.status === 'unread') {
+        msg.status = 'resolved_stayed';
+        msg.resolutionSummary = `Resolved face-to-face after ${pol.fullName} visited you in person.`;
+      }
+    }
+  }
+
+  next.visitingLeader = null;
+  if (splitRecord) {
+    summary = `PARTY SPLIT TRIGGERED! ${splitRecord.summary}`;
+  }
+
+  return { nextState: next, summary, splitRecord };
 }
 
 export const ALL_MAHARASHTRA_REGIONS: MaharashtraRegion[] = [
