@@ -1,26 +1,60 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Briefcase, CheckCircle2, Crown, Gavel, Landmark, ShieldCheck, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Banknote,
+  Briefcase,
+  Building2,
+  CheckCircle2,
+  Crown,
+  Gavel,
+  Landmark,
+  Search,
+  ShieldCheck,
+  UserPlus,
+  Vote,
+  X,
+} from 'lucide-react';
 import {
   assignMinistryPortfolio,
+  conductInternalPositionVote,
   electBMCMayor,
   enactControversialExecutiveOrder,
   formStateGovernment,
   getElectedPoliticiansForParty,
+  getInternalVoteContext,
   getLatestElectionSeatTally,
   getMajorityMark,
+  getSwitchableWinningCandidates,
+  getTotalOutstandingDebtCr,
+  INTERNAL_POSITION_META,
   investMunicipalProject,
+  LOAN_PACKAGES,
+  poachWinningCandidate,
+  repayPartyLoan,
   resolveAssemblyEvent,
+  startOrAdvanceInfrastructureProject,
+  takePartyLoan,
 } from '../engine/simulation';
 import { soundEngine } from '../engine/audio';
 import { BMC_CIVIC_ISSUES } from '../data/maharashtraData';
-import { CivicIssue, GameState, ProtestLocationId } from '../types/game';
+import {
+  CivicIssue,
+  GameState,
+  InfrastructureProjectId,
+  InternalPositionVoteResult,
+  InternalVotePositionId,
+  LoanPackageId,
+  ProtestLocationId,
+} from '../types/game';
 import { PartySymbolIcon, PoliticianPortrait } from './PartyVisuals';
+
+export type GovModalMode = 'state' | 'bmc' | 'voting' | 'infra' | 'poach' | 'loans';
 
 interface GovernmentCabinetModalProps {
   state: GameState;
-  initialMode?: 'state' | 'bmc';
+  initialMode?: GovModalMode;
   onUpdateState: (updater: (prev: GameState) => GameState, toast?: string) => void;
-  onFocusProtest?: (location: ProtestLocationId) => void;
+  onFocusProtest?: (location: ProtestLocationId, surroundCar?: boolean) => void;
   onClose: () => void;
 }
 
@@ -31,9 +65,18 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
   onFocusProtest,
   onClose,
 }) => {
-  const [mode, setMode] = useState<'state' | 'bmc'>(
+  const [mode, setMode] = useState<GovModalMode>(
     initialMode || (state.activeElectionType === 'bmc' ? 'bmc' : 'state')
   );
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [poachSearch, setPoachSearch] = useState('');
+  const [poachPartyFilter, setPoachPartyFilter] = useState<string>('ALL');
+  const [votePositionId, setVotePositionId] = useState<InternalVotePositionId>(
+    state.activeElectionType === 'bmc' ? 'bmc_mayor' : 'chief_minister'
+  );
+  const [nomineeIds, setNomineeIds] = useState<string[]>([]);
+  const [endorsedNomineeId, setEndorsedNomineeId] = useState<string>('');
+  const [latestVoteResult, setLatestVoteResult] = useState<InternalPositionVoteResult | null>(null);
 
   // State Government Selection
   const vsTally = useMemo(() => getLatestElectionSeatTally(state, 'vidhan_sabha'), [state]);
@@ -132,10 +175,10 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
     soundEngine.playGavel();
     onUpdateState(
       (prev) => enactControversialExecutiveOrder(prev, location, title, gainCr, reason),
-      `Unpopular order passed! Protesters are gathering outside — step outside to command Mumbai Police.`
+      `Tax/Price Hike passed! 100 protesters surrounded your VIP car — police stepped out to protect you!`
     );
     onClose();
-    onFocusProtest?.(location);
+    onFocusProtest?.(location, true);
   };
 
   const handleBMCMayorVote = () => {
@@ -158,58 +201,275 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
     onUpdateState((prev) => investMunicipalProject(prev, issue, 1500), `Allocated ₹1,500 Cr to Mumbai ${issue}.`);
   };
 
+  const handleInfraAction = (projectId: InfrastructureProjectId, fundingMode: 'govt_budget' | 'party_fund') => {
+    soundEngine.playStamp();
+    onUpdateState((prev) => {
+      const res = startOrAdvanceInfrastructureProject(prev, projectId, fundingMode);
+      if (res.error) {
+        setActionNotice(res.error);
+        return prev;
+      }
+      setActionNotice(res.summary);
+      return res.nextState;
+    });
+  };
+
+  const handlePoachWinner = (constituencyId: string, promiseCabinetPost: boolean) => {
+    if (!state.liveElection?.completed) return;
+    const electionType = state.liveElection.electionType;
+    soundEngine.playStamp();
+    onUpdateState((prev) => {
+      const res = poachWinningCandidate(prev, electionType, constituencyId, promiseCabinetPost);
+      if (res.error) {
+        setActionNotice(res.error);
+        return prev;
+      }
+      setActionNotice(res.summary);
+      return res.nextState;
+    });
+  };
+
   const hasVsResults = Object.values(vsTally).some((v) => v > 0);
   const hasBmcResults = Object.values(bmcTally).some((v) => v > 0);
+
+  const playerParty = state.parties[state.playerPartyId];
+  const govtFormed = state.stateGovernment.formed || state.municipalGovernment.formed;
+  const completedLive = state.liveElection?.completed ? state.liveElection : null;
+
+  const switchableWinners = useMemo(() => {
+    if (!completedLive) return [];
+    const raw = getSwitchableWinningCandidates(state, completedLive.electionType);
+    const q = poachSearch.trim().toLowerCase();
+    return raw.filter((w) => {
+      if (poachPartyFilter !== 'ALL' && w.currentParty.id !== poachPartyFilter) return false;
+      if (q) {
+        const hay = `${w.politician.fullName} ${w.constituencyName} ${w.district} ${w.currentParty.shortName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [state, completedLive, poachSearch, poachPartyFilter]);
+
+  const playerLiveWon = completedLive ? completedLive.seatTally[state.playerPartyId]?.won || 0 : 0;
+
+  const activeVoteCoalition = useMemo(() => {
+    const src = INTERNAL_POSITION_META[votePositionId].electionSource;
+    if (src === 'bmc') return bmcCoalitionIds;
+    if (src === 'vidhan_sabha') return Array.from(new Set([...coalitionIds, ...outsideIds]));
+    return [state.playerPartyId];
+  }, [votePositionId, bmcCoalitionIds, coalitionIds, outsideIds, state.playerPartyId]);
+
+  const voteContext = useMemo(
+    () => getInternalVoteContext(state, votePositionId, activeVoteCoalition),
+    [state, votePositionId, activeVoteCoalition]
+  );
+
+  const validNomineeIds = useMemo(() => {
+    const eligibleSet = new Set(voteContext.eligibleCandidates.map((c) => c.id));
+    return nomineeIds.filter((id) => eligibleSet.has(id)).slice(0, 3);
+  }, [nomineeIds, voteContext.eligibleCandidates]);
+
+  const handleToggleNominee = (polId: string) => {
+    setNomineeIds((prev) => {
+      const eligibleSet = new Set(voteContext.eligibleCandidates.map((c) => c.id));
+      const clean = prev.filter((id) => eligibleSet.has(id));
+      if (clean.includes(polId)) {
+        if (endorsedNomineeId === polId) setEndorsedNomineeId('');
+        return clean.filter((x) => x !== polId);
+      }
+      if (clean.length >= 3) {
+        return [...clean.slice(1), polId];
+      }
+      return [...clean, polId];
+    });
+  };
+
+  const handleAutoPickTop3 = () => {
+    const top3 = voteContext.eligibleCandidates.slice(0, 3).map((c) => c.id);
+    setNomineeIds(top3);
+    setEndorsedNomineeId('');
+  };
+
+  const handleRunInternalVote = () => {
+    soundEngine.playGavel();
+    onUpdateState((prev) => {
+      const res = conductInternalPositionVote(prev, {
+        positionId: votePositionId,
+        candidateIds: validNomineeIds,
+        coalitionPartyIds: activeVoteCoalition,
+        endorsedPoliticianId: endorsedNomineeId || undefined,
+      });
+      if (res.error || !res.result) {
+        setActionNotice(res.error || 'Could not hold vote.');
+        return prev;
+      }
+      setLatestVoteResult(res.result);
+      setActionNotice(res.result.summary);
+      if (votePositionId === 'chief_minister') setSelectedCmId(res.result.winnerPoliticianId);
+      if (votePositionId === 'bmc_mayor') setSelectedMayorId(res.result.winnerPoliticianId);
+      if (votePositionId === 'bmc_deputy_mayor') setSelectedDyMayorId(res.result.winnerPoliticianId);
+      soundEngine.playVictoryFanfare();
+      return res.nextState;
+    });
+  };
+
+  const handleTakeLoan = (pkgId: LoanPackageId) => {
+    soundEngine.playStamp();
+    onUpdateState((prev) => {
+      const res = takePartyLoan(prev, pkgId);
+      if (res.error) {
+        setActionNotice(res.error);
+        return prev;
+      }
+      setActionNotice(res.summary);
+      return res.nextState;
+    });
+  };
+
+  const handleRepayLoan = (loanId: string, fullPayoff: boolean) => {
+    soundEngine.playClick();
+    onUpdateState((prev) => {
+      const res = repayPartyLoan(prev, loanId, fullPayoff);
+      if (res.error) {
+        setActionNotice(res.error);
+        return prev;
+      }
+      setActionNotice(res.summary);
+      return res.nextState;
+    });
+  };
+
+  const totalDebtCr = useMemo(() => getTotalOutstandingDebtCr(state), [state]);
+  const totalDailyEmiCr = useMemo(
+    () =>
+      Number(
+        (state.loans || [])
+          .filter((l) => l.status === 'active')
+          .reduce((sum, l) => sum + l.dailyInstallmentCr, 0)
+          .toFixed(2)
+      ),
+    [state.loans]
+  );
 
   return (
     <div className="fixed inset-0 z-30 bg-slate-950/90 flex items-center justify-center p-2 sm:p-4">
       <div className="bg-slate-950 border border-slate-800 rounded-xl w-full max-w-7xl h-[94dvh] sm:h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3">
-            {mode === 'state' ? <Crown className="w-6 h-6 text-amber-400" /> : <Landmark className="w-6 h-6 text-pink-400" />}
-            <div>
-              <h2 className="text-lg font-bold text-white">
+          <div className="flex items-center gap-3 min-w-0">
+            {mode === 'state' ? (
+              <Crown className="w-6 h-6 text-amber-400 shrink-0" />
+            ) : mode === 'bmc' ? (
+              <Landmark className="w-6 h-6 text-pink-400 shrink-0" />
+            ) : mode === 'voting' ? (
+              <Vote className="w-6 h-6 text-violet-400 shrink-0" />
+            ) : mode === 'infra' ? (
+              <Building2 className="w-6 h-6 text-emerald-400 shrink-0" />
+            ) : mode === 'loans' ? (
+              <Banknote className="w-6 h-6 text-emerald-400 shrink-0" />
+            ) : (
+              <UserPlus className="w-6 h-6 text-sky-400 shrink-0" />
+            )}
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-white truncate">
                 {mode === 'state'
                   ? 'Vidhan Bhavan — CM Selection, Floor Test & Cabinet Ministries'
-                  : 'BMC Municipal Council — Corporator Mayor Vote & Standing Committee'}
+                  : mode === 'bmc'
+                  ? 'BMC Municipal Council — Corporator Mayor Vote & Standing Committee'
+                  : mode === 'voting'
+                  ? 'Internal Party & Coalition Secret Ballot (3 Nominees)'
+                  : mode === 'infra'
+                  ? 'Maharashtra Infrastructure Works — Real 3D Mumbai Construction'
+                  : mode === 'loans'
+                  ? 'Party Treasury Credit & Bank Loan Facility'
+                  : 'Post-Poll Majority Builder — Acquire Winning Candidates'}
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 truncate">
                 {mode === 'state'
                   ? 'Party President may appoint any eligible elected MLA as Chief Minister and allocate 22 Maharashtra portfolios.'
-                  : 'Mayor is elected by corporator majority vote; executive civic powers remain distinct under the Municipal Commissioner.'}
+                  : mode === 'bmc'
+                  ? 'Mayor is elected by corporator majority vote; executive civic powers remain distinct under the Municipal Commissioner.'
+                  : mode === 'voting'
+                  ? 'Suggest 3 candidates for CM, DyCM, Mayor, State President or Whip — highest ballot votes wins the post.'
+                  : mode === 'infra'
+                  ? 'Launch and inaugurate Metro, Coastal Road, Sea Link, Hospital, Solar Grid & IT Hub directly in 3D Mumbai.'
+                  : mode === 'loans'
+                  ? 'Borrow party funds instantly for campaigns, 3D infra or post-poll deals, and repay EMIs or settle early.'
+                  : 'Negotiate switches with winning Independents or rival MLAs/Corporators to raise your party seat count.'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex p-1 bg-slate-900 rounded-lg border border-slate-800">
+          <div className="flex items-center gap-2 max-w-full">
+            <div className="flex p-1 bg-slate-900 rounded-lg border border-slate-800 overflow-x-auto max-w-[78vw] sm:max-w-none">
               <button
                 onClick={() => setMode('state')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-                  mode === 'state' ? 'bg-amber-500 text-slate-950' : 'text-slate-300'
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  mode === 'state' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                 }`}
               >
                 Maharashtra Govt (288)
               </button>
               <button
                 onClick={() => setMode('bmc')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-                  mode === 'bmc' ? 'bg-pink-500 text-white' : 'text-slate-300'
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  mode === 'bmc' ? 'bg-pink-500 text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                BMC Mayor & Civic ({bmcTotal})
+                BMC &amp; Civic ({bmcTotal})
+              </button>
+              <button
+                onClick={() => setMode('voting')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  mode === 'voting' ? 'bg-violet-500 text-white' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Internal Vote (3 Picks)
+              </button>
+              <button
+                onClick={() => setMode('infra')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  mode === 'infra' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Infrastructure (3D)
+              </button>
+              <button
+                onClick={() => setMode('poach')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  mode === 'poach' ? 'bg-sky-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Acquire Winners (+Seats)
+              </button>
+              <button
+                onClick={() => setMode('loans')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  mode === 'loans' ? 'bg-emerald-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Bank Loans (₹)
               </button>
             </div>
-            <button onClick={onClose} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer">
+            <button onClick={onClose} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0">
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
+        {actionNotice && (
+          <div className="px-6 py-2 bg-amber-500/10 border-b border-amber-500/30 text-xs text-amber-200 flex items-center justify-between shrink-0">
+            <span>{actionNotice}</span>
+            <button onClick={() => setActionNotice(null)} className="text-amber-400 hover:text-white cursor-pointer">
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Tough / Controversial Executive Orders — Available Anytime */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+          {/* Tough / Controversial Executive Orders — Shown in State/BMC modes */}
+          {(mode === 'state' || mode === 'bmc') && (
           <div className="p-4 rounded-xl bg-rose-950/25 border border-rose-800/50 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-rose-200 flex items-center gap-2">
@@ -265,8 +525,616 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
               </button>
             </div>
           </div>
+          )}
 
-          {mode === 'state' ? (
+          {mode === 'voting' ? (
+            <div className="space-y-5">
+              {/* Position Selector Bar */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {(Object.keys(INTERNAL_POSITION_META) as InternalVotePositionId[]).map((posId) => {
+                  const m = INTERNAL_POSITION_META[posId];
+                  const active = votePositionId === posId;
+                  return (
+                    <button
+                      key={posId}
+                      onClick={() => {
+                        setVotePositionId(posId);
+                        setNomineeIds([]);
+                        setEndorsedNomineeId('');
+                      }}
+                      className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-violet-600/25 border-violet-400 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-bold leading-snug">{m.label}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5 capitalize">
+                        {m.electionSource === 'party_internal'
+                          ? 'Party Organ'
+                          : m.electionSource === 'bmc'
+                          ? 'BMC House'
+                          : 'Vidhan Sabha'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Scope & Coalition Status Strip */}
+              <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-white">
+                      {INTERNAL_POSITION_META[votePositionId].label}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-violet-600/30 border border-violet-400/40 text-violet-200 text-[10px] font-bold uppercase">
+                      {voteContext.scope === 'coalition_alliance'
+                        ? 'Coalition Alliance Ballot'
+                        : voteContext.scope === 'solo_majority'
+                        ? 'Solo Majority Ballot'
+                        : 'Party Internal Ballot'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">{INTERNAL_POSITION_META[votePositionId].description}</p>
+                  <div className="text-[11px] text-amber-300 tabular-nums">
+                    Participating Parties:{' '}
+                    {voteContext.participatingPartyIds.map((pid) => state.parties[pid]?.shortName || pid).join(' + ')} ·
+                    Strength: {voteContext.blocSeats} / {voteContext.majorityMark} needed
+                  </div>
+                </div>
+
+                {voteContext.unlocked && (
+                  <button
+                    onClick={handleAutoPickTop3}
+                    className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    Auto-Suggest Top 3 Candidates
+                  </button>
+                )}
+              </div>
+
+              {!voteContext.unlocked ? (
+                <div className="p-6 rounded-xl bg-slate-900/70 border border-slate-800 text-center space-y-2">
+                  <div className="text-sm font-bold text-amber-300">Internal Vote Not Yet Unlocked</div>
+                  <p className="text-xs text-slate-300 max-w-xl mx-auto">{voteContext.lockReason}</p>
+                  <div className="pt-2 flex flex-wrap justify-center gap-2">
+                    <button
+                      onClick={() => setMode(INTERNAL_POSITION_META[votePositionId].electionSource === 'bmc' ? 'bmc' : 'state')}
+                      className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Manage Coalition Partners
+                    </button>
+                    <button
+                      onClick={() => setMode('poach')}
+                      className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Acquire Winning Candidates (+Seats)
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  {/* Left: Pick 3 Candidates */}
+                  <div className="lg:col-span-7 p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-white">
+                        1. Suggest 3 Candidate Names ({validNomineeIds.length}/3 Selected)
+                      </h3>
+                      <span className="text-xs text-slate-400">
+                        Pick any 3 from your party or alliance partners
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[46vh] overflow-y-auto pr-1">
+                      {voteContext.eligibleCandidates.slice(0, 40).map((cand) => {
+                        const isPicked = validNomineeIds.includes(cand.id);
+                        const p = state.parties[cand.partyId];
+                        return (
+                          <div
+                            key={cand.id}
+                            onClick={() => handleToggleNominee(cand.id)}
+                            className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
+                              isPicked
+                                ? 'bg-violet-950/50 border-violet-400'
+                                : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <PoliticianPortrait politician={cand} partyColor={p?.primaryColor} size={40} />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-white truncate">{cand.fullName}</div>
+                                <div className="text-[11px] text-slate-400 truncate">
+                                  {p?.shortName} · {cand.district}
+                                </div>
+                                <div className="text-[10px] text-slate-400 tabular-nums">
+                                  Lead {cand.leadership} · Pop {cand.popularity} · Cab {cand.cabinetExperience}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-1 rounded text-[10px] font-bold shrink-0 ${
+                                isPicked ? 'bg-violet-500 text-white' : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {isPicked ? `Pick #${validNomineeIds.indexOf(cand.id) + 1}` : 'Suggest'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Right: Ballot Slate, Optional Whip & Results */}
+                  <div className="lg:col-span-5 space-y-4">
+                    <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                      <h3 className="text-sm font-bold text-white">2. Nominee Ballot Slate (3 Candidates)</h3>
+                      {validNomineeIds.length === 0 ? (
+                        <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400">
+                          Click 3 candidates on the left (or click Auto-Suggest Top 3) to put their names to an internal secret ballot.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {validNomineeIds.map((id, idx) => {
+                            const pol = state.politicians[id];
+                            const p = pol ? state.parties[pol.partyId] : null;
+                            if (!pol) return null;
+                            const isEndorsed = endorsedNomineeId === id;
+                            return (
+                              <div
+                                key={id}
+                                className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-xs font-bold text-violet-400">#{idx + 1}</span>
+                                  <PoliticianPortrait politician={pol} partyColor={p?.primaryColor} size={32} />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-white truncate">{pol.fullName}</div>
+                                    <div className="text-[10px] text-slate-400">{p?.shortName}</div>
+                                  </div>
+                                </div>
+                                <button
+                                  onClick={() => setEndorsedNomineeId(isEndorsed ? '' : id)}
+                                  className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer shrink-0 ${
+                                    isEndorsed
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'bg-slate-800 text-slate-300 hover:text-white'
+                                  }`}
+                                >
+                                  {isEndorsed ? 'Endorsed Choice' : 'Endorse'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <button
+                        onClick={handleRunInternalVote}
+                        disabled={validNomineeIds.length !== 3}
+                        className="w-full py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Vote className="w-4 h-4" />
+                        Hold Secret Ballot ({validNomineeIds.length}/3 Nominees)
+                      </button>
+                    </div>
+
+                    {latestVoteResult && (
+                      <div className="p-4 rounded-xl bg-emerald-950/25 border border-emerald-500/40 space-y-3">
+                        <div>
+                          <div className="text-[11px] font-bold uppercase text-emerald-400">
+                            Official Ballot Result · {latestVoteResult.positionLabel}
+                          </div>
+                          <div className="text-sm font-extrabold text-white mt-0.5">
+                            Winner: {latestVoteResult.winnerName} (
+                            {state.parties[latestVoteResult.winnerPartyId]?.shortName})
+                          </div>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {latestVoteResult.nominees.map((n) => (
+                            <div key={n.politicianId} className="space-y-1">
+                              <div className="flex justify-between text-xs tabular-nums">
+                                <span className={n.isWinner ? 'font-bold text-emerald-300' : 'text-slate-200'}>
+                                  {n.politicianName} ({n.partyShortName}) {n.isWinner ? '· WINNER' : ''}
+                                </span>
+                                <span className="font-bold text-white">
+                                  {n.votes}/{latestVoteResult.totalVoters} ({n.votePct}%)
+                                </span>
+                              </div>
+                              <div className="h-2 rounded bg-slate-950 overflow-hidden">
+                                <div
+                                  className={`h-full rounded ${n.isWinner ? 'bg-emerald-500' : 'bg-slate-600'}`}
+                                  style={{ width: `${n.votePct}%` }}
+                                />
+                              </div>
+                              {n.partyBreakdown.length > 1 && (
+                                <div className="text-[10px] text-slate-400 tabular-nums">
+                                  Ally Split:{' '}
+                                  {n.partyBreakdown.map((pb) => `${pb.partyShortName}: ${pb.votes}`).join(' · ')}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(state.internalVoteHistory || []).length > 0 && (
+                <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+                  <h4 className="text-xs font-bold text-white">Past Internal Voting Verdicts</h4>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto text-xs">
+                    {(state.internalVoteHistory || []).map((v) => (
+                      <div key={v.id} className="py-1.5 border-b border-slate-800/70 flex flex-wrap justify-between gap-2">
+                        <span className="text-slate-200">{v.summary}</span>
+                        <span className="text-slate-400 tabular-nums">Day {v.day}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : mode === 'loans' ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">Available Party Treasury</div>
+                  <div className="text-xl font-extrabold text-emerald-400 mt-0.5">₹{playerParty.treasuryCr} Cr</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">Outstanding Debt / Cap</div>
+                  <div className="text-xl font-extrabold text-amber-400 mt-0.5">₹{totalDebtCr} / 280 Cr</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">Daily EMI Auto-Deduction</div>
+                  <div className="text-xl font-extrabold text-rose-400 mt-0.5">₹{totalDailyEmiCr} Cr/day</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">Active Credit Lines</div>
+                  <div className="text-xl font-extrabold text-sky-400 mt-0.5">
+                    {(state.loans || []).filter((l) => l.status === 'active').length} / 4
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {(Object.values(LOAN_PACKAGES)).map((pkg) => {
+                  const totalRepay = Number((pkg.principalCr * (1 + pkg.interestRatePct / 100)).toFixed(1));
+                  const dailyEmi = Number((totalRepay / pkg.tenureDays).toFixed(2));
+                  const canTake =
+                    playerParty.publicTrust >= pkg.minTrust &&
+                    totalDebtCr + pkg.principalCr <= 280 &&
+                    (state.loans || []).filter((l) => l.status === 'active').length < 4;
+                  return (
+                    <div key={pkg.id} className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold text-emerald-400">{pkg.lenderName}</div>
+                        <div className="text-2xl font-extrabold text-white tabular-nums">+₹{pkg.principalCr} Cr</div>
+                        <p className="text-xs text-slate-300 leading-relaxed">{pkg.description}</p>
+                        <div className="text-[11px] text-slate-400 tabular-nums pt-1">
+                          Interest: {pkg.interestRatePct}% · Total Repayable: ₹{totalRepay} Cr · EMI ₹{dailyEmi} Cr/day ({pkg.tenureDays}d) · Min Trust {pkg.minTrust}%
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleTakeLoan(pkg.id)}
+                        disabled={!canTake}
+                        className="w-full py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs cursor-pointer"
+                      >
+                        Borrow ₹{pkg.principalCr} Cr Now
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                <h3 className="text-sm font-bold text-white">Active &amp; Past Loan Accounts</h3>
+                {(state.loans || []).length === 0 ? (
+                  <div className="text-xs text-slate-400">
+                    No loans taken yet. Borrow working capital above whenever you need extra campaign, infrastructure, or coalition funds.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {(state.loans || []).map((loan) => (
+                      <div
+                        key={loan.id}
+                        className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div>
+                          <div className="text-xs font-bold text-white">
+                            {loan.lenderName}{' '}
+                            <span className={loan.status === 'repaid' ? 'text-emerald-400' : 'text-amber-400'}>
+                              ({loan.status === 'repaid' ? 'REPAID' : 'ACTIVE'})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 tabular-nums">
+                            Borrowed ₹{loan.principalCr} Cr on Day {loan.takenDay} · Remaining: ₹{loan.remainingCr} Cr · EMI ₹{loan.dailyInstallmentCr} Cr/day ({loan.daysRemaining}d left)
+                          </div>
+                        </div>
+                        {loan.status === 'active' && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => handleRepayLoan(loan.id, false)}
+                              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white cursor-pointer"
+                            >
+                              Pay 5x EMI
+                            </button>
+                            <button
+                              onClick={() => handleRepayLoan(loan.id, true)}
+                              disabled={playerParty.treasuryCr < loan.remainingCr}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-bold text-white cursor-pointer"
+                            >
+                              Settle Full (₹{loan.remainingCr} Cr)
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : mode === 'infra' ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">Party Civic Treasury</div>
+                  <div className="text-xl font-extrabold text-amber-400 mt-0.5">₹{playerParty.treasuryCr} Cr</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">State Capital Budget</div>
+                  <div className="text-xl font-extrabold text-emerald-400 mt-0.5">
+                    ₹{state.stateGovernment.stateBudgetCr.toLocaleString()} Cr
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">BMC Municipal Budget</div>
+                  <div className="text-xl font-extrabold text-pink-400 mt-0.5">
+                    ₹{state.municipalGovernment.municipalBudgetCr.toLocaleString()} Cr
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="text-xs text-slate-400">Mumbai Civic Average</div>
+                  <div className="text-xl font-extrabold text-sky-400 mt-0.5">
+                    {Math.round(
+                      Object.values(state.municipalGovernment.civicScores).reduce((a, b) => a + b, 0) /
+                        Math.max(1, Object.values(state.municipalGovernment.civicScores).length)
+                    )}
+                    /100
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap gap-3 text-xs tabular-nums">
+                {BMC_CIVIC_ISSUES.map((issue) => (
+                  <div key={issue} className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
+                    <span className="text-slate-400">{issue}: </span>
+                    <span className="font-bold text-white">{state.municipalGovernment.civicScores[issue] || 55}/100</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(state.infrastructureProjects || []).map((proj) => {
+                  const stagePartyCost = Number((proj.partyCoFundCr * 0.5).toFixed(1));
+                  const stageGovtCost = Math.round(proj.stateCostCr * 0.5);
+                  const isDone = proj.status === 'completed';
+                  const isWorking = proj.status === 'under_construction';
+                  return (
+                    <div
+                      key={proj.id}
+                      className={`p-4 rounded-xl border space-y-3 ${
+                        isDone
+                          ? 'bg-emerald-950/20 border-emerald-500/40'
+                          : isWorking
+                          ? 'bg-amber-950/15 border-amber-500/40'
+                          : 'bg-slate-900 border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-[11px] font-semibold text-slate-400">
+                            {proj.category} · {proj.districtFocus} ({proj.regionFocus})
+                          </div>
+                          <h4 className="text-sm font-bold text-white mt-0.5">{proj.name}</h4>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                            isDone
+                              ? 'bg-emerald-600 text-white'
+                              : isWorking
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {isDone ? 'OPERATIONAL IN 3D' : isWorking ? 'BUILDING 50%' : 'PLANNED'}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-300 leading-relaxed">{proj.description}</p>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                          <span>3D Construction Progress</span>
+                          <span>{proj.progressPct}%</span>
+                        </div>
+                        <div className="h-2 rounded bg-slate-950 overflow-hidden border border-slate-800">
+                          <div
+                            className={`h-full transition-all duration-300 ${
+                              isDone ? 'bg-emerald-500' : isWorking ? 'bg-amber-500' : 'bg-slate-700'
+                            }`}
+                            style={{ width: `${proj.progressPct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] text-emerald-300 font-medium tabular-nums">
+                        Impact: +{proj.issueBoostAmount} {proj.civicIssueBoost} · +{proj.regionalSwingBoost} {proj.regionFocus} Swing · +{proj.trustBoost}% Trust
+                        {proj.id === 'it_industrial_hub' ? ' · +₹12 Cr Revenue Dividend' : ''}
+                      </div>
+
+                      {!isDone ? (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <button
+                            onClick={() => handleInfraAction(proj.id, 'party_fund')}
+                            className="flex-1 min-w-[155px] px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+                          >
+                            {isWorking ? 'Inaugurate via Party Cell' : 'Start via Party Cell'} (₹{stagePartyCost} Cr)
+                          </button>
+                          <button
+                            onClick={() => handleInfraAction(proj.id, 'govt_budget')}
+                            disabled={!govtFormed}
+                            title={
+                              govtFormed
+                                ? 'Spend State or BMC Capital Budget'
+                                : 'Form State CM or BMC Mayor government to unlock Govt Capital Budget'
+                            }
+                            className="flex-1 min-w-[155px] px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {isWorking ? 'Complete via Govt' : 'Sanction Govt'} (₹{stageGovtCost.toLocaleString()} Cr)
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5 pt-1">
+                          <CheckCircle2 className="w-4 h-4" />
+                          Active Landmark Built &amp; Running in 3D Mumbai
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : mode === 'poach' ? (
+            !completedLive ? (
+              <div className="p-8 rounded-xl bg-slate-900/60 border border-slate-800 text-center space-y-2">
+                <h3 className="text-base font-bold text-white">Complete Live Election Counting First</h3>
+                <p className="text-xs text-slate-400 max-w-lg mx-auto">
+                  Finish all 20 rounds of Vidhan Sabha, Lok Sabha, or BMC live counting to negotiate with winning Independents and rival winners to join {playerParty.shortName} and raise your seat count.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
+                    <div className="text-xs text-slate-400">{playerParty.shortName} Current Seat Count</div>
+                    <div className="text-2xl font-extrabold text-amber-400 mt-0.5">
+                      {playerLiveWon} / {completedLive.totalSeats} (Majority {completedLive.majorityMark})
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs text-slate-400">Available Party Treasury</div>
+                      <div className="text-2xl font-extrabold text-emerald-400 mt-0.5">₹{playerParty.treasuryCr} Cr</div>
+                    </div>
+                    <button
+                      onClick={() => setMode('loans')}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      + Loan
+                    </button>
+                  </div>
+                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
+                    <div className="text-xs text-slate-400">Switchable Rival / Ind Winners</div>
+                    <div className="text-2xl font-extrabold text-sky-400 mt-0.5">{switchableWinners.length}</div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2.5">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="Search winning candidate, constituency, district..."
+                      value={poachSearch}
+                      onChange={(e) => setPoachSearch(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-slate-900 border border-slate-800 text-white"
+                    />
+                  </div>
+                  <select
+                    value={poachPartyFilter}
+                    onChange={(e) => setPoachPartyFilter(e.target.value)}
+                    className="px-3 py-2 text-xs rounded-lg bg-slate-900 border border-slate-800 text-white"
+                  >
+                    <option value="ALL">All Non-Player Winning Parties</option>
+                    {Object.values(state.parties)
+                      .filter((p) => p.id !== state.playerPartyId && (completedLive.seatTally[p.id]?.won || 0) > 0)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.shortName} ({completedLive.seatTally[p.id]?.won || 0} won)
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {switchableWinners.slice(0, 60).map((w) => (
+                    <div
+                      key={w.constituencyId}
+                      className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex flex-col justify-between gap-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PoliticianPortrait politician={w.politician} partyColor={w.currentParty.primaryColor} size={44} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-sm font-bold text-white truncate">{w.politician.fullName}</span>
+                              <PartySymbolIcon symbolId={w.currentParty.symbolId} color={w.currentParty.primaryColor} size={18} />
+                            </div>
+                            <div className="text-xs text-slate-300 truncate">
+                              Current Party: {w.currentParty.shortName} · Won {w.constituencyName}
+                            </div>
+                            <div className="text-[11px] text-slate-400 tabular-nums">
+                              {w.district} · Margin +{w.margin.toLocaleString()} · Loyalty {w.politician.loyalty}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+                        <button
+                          onClick={() => handlePoachWinner(w.constituencyId, false)}
+                          disabled={playerParty.treasuryCr < w.baseCostCr}
+                          className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Buy / Sign Deal (₹{w.baseCostCr} Cr)
+                        </button>
+                        <button
+                          onClick={() => handlePoachWinner(w.constituencyId, true)}
+                          disabled={playerParty.treasuryCr < w.costWithPostCr}
+                          className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold cursor-pointer"
+                        >
+                          Assure Post + Switch (₹{w.costWithPostCr} Cr)
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {(state.poachedWinners || []).length > 0 && (
+                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+                    <h4 className="text-xs font-bold text-white">Recent Acquired Winners</h4>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+                      {(state.poachedWinners || []).map((pw) => (
+                        <div key={pw.id} className="flex items-center justify-between py-1 border-b border-slate-800/70">
+                          <span className="text-slate-200">
+                            {pw.politicianName} ({pw.constituencyName}) switched from{' '}
+                            {state.parties[pw.fromPartyId]?.shortName || pw.fromPartyId}
+                          </span>
+                          <span className="text-amber-400 font-semibold tabular-nums">
+                            ₹{pw.costCr} Cr{pw.promisedCabinetPost ? ' · Post Assured' : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          ) : mode === 'state' ? (
             !hasVsResults ? (
               <div className="p-8 rounded-xl bg-slate-900/50 border border-slate-800 text-center space-y-2">
                 <h3 className="text-base font-bold text-white">Vidhan Sabha Election Pending</h3>
@@ -354,13 +1222,24 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
 
                   {/* CM Selection Inspector */}
                   <div className="lg:col-span-7 p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h3 className="text-sm font-bold text-white">2. Select Chief Minister & Deputy CMs</h3>
+                        <h3 className="text-sm font-bold text-white">2. Select Chief Minister &amp; Deputy CMs</h3>
                         <p className="text-xs text-slate-400">
-                          Inspect eligible elected MLAs (you remain Party President while appointing any eligible leader as CM).
+                          Pick directly or hold a 3-Candidate Internal Party / Coalition Secret Ballot Vote.
                         </p>
                       </div>
+                      <button
+                        onClick={() => {
+                          setVotePositionId('chief_minister');
+                          setNomineeIds([]);
+                          setMode('voting');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Vote className="w-3.5 h-3.5" />
+                        Hold 3-Candidate CM Vote
+                      </button>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto pr-1">
@@ -575,6 +1454,17 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                     className="w-full py-2.5 rounded-lg bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs cursor-pointer mt-2"
                   >
                     Conduct Corporator Mayoral Vote ({bmcCoalitionSeats}/{bmcTotal})
+                  </button>
+                  <button
+                    onClick={() => {
+                      setVotePositionId('bmc_mayor');
+                      setNomineeIds([]);
+                      setMode('voting');
+                    }}
+                    className="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Vote className="w-3.5 h-3.5" />
+                    Hold 3-Candidate Secret Ballot for Mayor
                   </button>
                 </div>
               </div>

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 export type CharacterArchetype =
   | 'main_leader'
   | 'police_officer'
+  | 'military_soldier'
   | 'politician'
   | 'protester'
   | 'civilian_man'
@@ -54,6 +55,7 @@ export interface HumanCharacterOptions {
   kurtaTexture?: THREE.Texture;
   uniformTexture?: THREE.Texture;
   scale?: number;
+  disableCastShadow?: boolean;
   shadowTexture: THREE.Texture;
 }
 
@@ -93,6 +95,10 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     });
     lowerMat = new THREE.MeshStandardMaterial({ color: '#0F131C', roughness: 0.72, metalness: 0.06 });
     trouserMat = lowerMat;
+  } else if (archetype === 'military_soldier') {
+    upperMat = new THREE.MeshStandardMaterial({ color: '#4B5D3F', roughness: 0.78, metalness: 0.08 });
+    lowerMat = new THREE.MeshStandardMaterial({ color: '#37462E', roughness: 0.82, metalness: 0.08 });
+    trouserMat = new THREE.MeshStandardMaterial({ color: '#3A4A30', roughness: 0.82, metalness: 0.06 });
   } else {
     upperMat = new THREE.MeshStandardMaterial({ color: opts.shirtColor, roughness: 0.78, metalness: 0.04 });
     lowerMat = new THREE.MeshStandardMaterial({ color: opts.jacketColor, roughness: 0.65, metalness: 0.08 });
@@ -250,6 +256,21 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
       baton.rotation.x = 0.12;
       torsoGroup.add(baton);
     }
+  } else if (archetype === 'military_soldier') {
+    // Tactical Kevlar chest rig, belt, and olive combat insignia
+    const tacVest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.3), lowerMat);
+    tacVest.position.set(0, 0.27, 0);
+    tacVest.castShadow = true;
+    torsoGroup.add(tacVest);
+
+    const chestBadge = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.02), brassMat);
+    chestBadge.position.set(0.11, 0.37, 0.16);
+    torsoGroup.add(chestBadge);
+
+    const tacBelt = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.205, 0.075, 14), leatherBlackMat);
+    tacBelt.position.y = 0.02;
+    tacBelt.scale.set(1.13, 1, 0.8);
+    torsoGroup.add(tacBelt);
   } else if (archetype === 'protester') {
     // Casual street vest/shirt + protest headband or sash
     if (opts.scarfColor) {
@@ -470,6 +491,19 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     const capCrest = new THREE.Mesh(new THREE.OctahedronGeometry(0.022, 0), brassMat);
     capCrest.position.set(0, 0.34, 0.155);
     headGroup.add(capCrest);
+  } else if (archetype === 'military_soldier') {
+    // Army Combat Helmet + Gold/Crimson Unit Crest + Protective Chinstrap
+    const helmet = new THREE.Mesh(
+      new THREE.SphereGeometry(0.17, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      lowerMat
+    );
+    helmet.position.set(0, 0.24, 0);
+    helmet.castShadow = true;
+    headGroup.add(helmet);
+
+    const crest = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.02), brassMat);
+    crest.position.set(0, 0.31, 0.165);
+    headGroup.add(crest);
   } else if (opts.hasCap) {
     const capMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.75 });
     const cap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 0.26), capMat);
@@ -498,6 +532,14 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
   }
 
   torsoGroup.add(headGroup);
+
+  if (opts.disableCastShadow) {
+    group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = false;
+      }
+    });
+  }
 
   return {
     group,
@@ -679,14 +721,26 @@ export function animateHumanRig(
       rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.45, dampFactor);
       rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.08 + chant * 0.05, dampFactor);
     } else if (mode === 'guard') {
-      rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.48, dampFactor);
-      rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.48, dampFactor);
-      rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.22, dampFactor);
-      rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.22, dampFactor);
-      rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -1.05, dampFactor);
-      rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -1.05, dampFactor);
-      rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, -0.78, dampFactor);
-      rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0.78, dampFactor);
+      if (rig.lathiMesh) {
+        // Hold wooden lathi horizontally across forward chest/barricade level to block crowd without swinging/hitting!
+        rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -1.05, dampFactor);
+        rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -1.05, dampFactor);
+        rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.16, dampFactor);
+        rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.16, dampFactor);
+        rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.68, dampFactor);
+        rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.68, dampFactor);
+        rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, -0.42, dampFactor);
+        rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0.85, dampFactor);
+      } else {
+        rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.48, dampFactor);
+        rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.48, dampFactor);
+        rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.22, dampFactor);
+        rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.22, dampFactor);
+        rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -1.05, dampFactor);
+        rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -1.05, dampFactor);
+        rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, -0.78, dampFactor);
+        rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0.78, dampFactor);
+      }
     } else {
       rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, 0.04, dampFactor);
       rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, 0.04, dampFactor);
@@ -698,7 +752,7 @@ export function animateHumanRig(
       rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0, dampFactor);
     }
 
-    if (rig.archetype === 'police_officer') {
+    if (rig.archetype === 'police_officer' || rig.archetype === 'military_soldier') {
       rig.headGroup.rotation.y = Math.sin(time * 0.9 + phaseOffset) * 0.25;
     }
   }

@@ -173,7 +173,7 @@ function createSeatedOccupant(
 
 export function createMumbaiPoliceThar(
   pack: VehicleAssetPack,
-  variant: 'police' | 'vip_flagship',
+  variant: 'police' | 'vip_flagship' | 'military',
   partyColor = '#F97316',
   isSoftwareGl = false
 ): VehicleRig {
@@ -182,8 +182,9 @@ export function createMumbaiPoliceThar(
   group.add(bodyPivot);
 
   const isPolice = variant === 'police';
-  const bodyWidth = isPolice ? 1.92 : 2.12;
-  const halfCabin = isPolice ? 0.88 : 0.98;
+  const isMilitary = variant === 'military';
+  const bodyWidth = isPolice ? 1.92 : isMilitary ? 2.18 : 2.12;
+  const halfCabin = isPolice ? 0.88 : isMilitary ? 1.0 : 0.98;
 
   // Ground contact shadow
   const shadow = new THREE.Mesh(
@@ -203,6 +204,12 @@ export function createMumbaiPoliceThar(
         clearcoat: 0.85,
         clearcoatRoughness: 0.12,
       })
+    : isMilitary
+    ? new THREE.MeshStandardMaterial({
+        color: '#3F4F33',
+        roughness: 0.72,
+        metalness: 0.18,
+      })
     : new THREE.MeshPhysicalMaterial({
         color: '#111827',
         roughness: 0.18,
@@ -221,14 +228,20 @@ export function createMumbaiPoliceThar(
       })
     : bodyMat;
 
-  const whiteRoofMat = new THREE.MeshPhysicalMaterial({
-    color: isPolice ? '#F8FAFC' : '#0F172A',
-    roughness: 0.3,
-    metalness: 0.12,
-    clearcoat: 0.7,
-  });
+  const whiteRoofMat = isMilitary
+    ? new THREE.MeshStandardMaterial({ color: '#313E27', roughness: 0.78, metalness: 0.12 })
+    : new THREE.MeshPhysicalMaterial({
+        color: isPolice ? '#F8FAFC' : '#0F172A',
+        roughness: 0.3,
+        metalness: 0.12,
+        clearcoat: 0.7,
+      });
 
-  const hardTopMat = new THREE.MeshStandardMaterial({ color: '#1F242B', roughness: 0.82, metalness: 0.06 });
+  const hardTopMat = new THREE.MeshStandardMaterial({
+    color: isMilitary ? '#2B3623' : '#1F242B',
+    roughness: 0.82,
+    metalness: 0.06,
+  });
   const trimBlackMat = new THREE.MeshStandardMaterial({ color: '#181B20', roughness: 0.85, metalness: 0.08 });
   const interiorSeatMat = new THREE.MeshStandardMaterial({ color: isPolice ? '#27272A' : '#3F2E21', roughness: 0.75 });
   const chromeMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.16, metalness: 0.92 });
@@ -535,6 +548,20 @@ export function createMumbaiPoliceThar(
     );
     visor.position.set(0, 1.9, 0.4);
     bodyPivot.add(visor);
+  } else if (isMilitary) {
+    redLightMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#F59E0B',
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
+    });
+    const milBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.14, 12), redLightMat);
+    milBeacon.position.set(0, 2.14, 0.18);
+    bodyPivot.add(milBeacon);
+
+    const armyStar = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.13, 0.04), new THREE.MeshBasicMaterial({ color: '#FDE047' }));
+    armyStar.position.set(0, 1.9, 0.4);
+    bodyPivot.add(armyStar);
   } else {
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.62, 8), chromeMat);
     mast.position.set(0.84, 1.62, 1.62);

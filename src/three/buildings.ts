@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { InfrastructureProjectId, InfrastructureProjectStatus } from '../types/game';
 import {
   createFacadeTexture,
   createLandmarkSignTexture,
@@ -39,6 +40,12 @@ export interface InteractiveZonePoint {
   roomName?: string;
 }
 
+export interface InfraNodePair {
+  construction: THREE.Group;
+  completed: THREE.Group;
+  status: InfrastructureProjectStatus;
+}
+
 export interface CityBuildResult {
   cityGroup: THREE.Group;
   colliders: BuildingCollider[];
@@ -48,6 +55,8 @@ export interface CityBuildResult {
   partyTrimMat: THREE.MeshStandardMaterial;
   seaMaterial: THREE.MeshStandardMaterial;
   seaUniforms: { uTime: { value: number } };
+  infrastructureNodes: Record<InfrastructureProjectId, InfraNodePair>;
+  metroTrainGroup: THREE.Group;
 }
 
 function addCollider(colliders: BuildingCollider[], cx: number, cz: number, halfW: number, halfD: number) {
@@ -582,11 +591,8 @@ export function buildMumbaiCivicDistrict(
   // 8B. COMMERCIAL & RESIDENTIAL CITY BLOCKS + HORIZON SKYLINE
   // =========================================================
   const blockSpecs = [
-    { x: 56, z: 20, w: 14, h: 16, d: 14, base: '#CBD5E1', win: '#1E293B' },
     { x: 56, z: 44, w: 14, h: 12, d: 16, base: '#E2E8F0', win: '#334155' },
-    { x: -17, z: -48, w: 18, h: 15, d: 14, base: '#CBD5E1', win: '#0F172A' },
     { x: 18, z: -48, w: 16, h: 19, d: 14, base: '#94A3B8', win: '#0F172A' },
-    { x: 56, z: -48, w: 16, h: 22, d: 14, base: '#CBD5E1', win: '#1E293B' },
     // Distant background skyline
     { x: 92, z: -40, w: 18, h: 32, d: 18, base: '#64748B', win: '#0F172A' },
     { x: 92, z: 0, w: 18, h: 26, d: 20, base: '#475569', win: '#0F172A' },
@@ -674,6 +680,293 @@ export function buildMumbaiCivicDistrict(
   bulbs.computeBoundingSphere();
   cityGroup.add(poles, bulbs);
 
+  // =========================================================
+  // 10. REAL BUILDABLE 3D MUMBAI INFRASTRUCTURE MEGA-PROJECTS
+  // =========================================================
+  const makeTowerCrane = (cx: number, cz: number, height = 18): THREE.Group => {
+    const crane = new THREE.Group();
+    crane.position.set(cx, 0, cz);
+    const yellowMat = new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.42, metalness: 0.35 });
+    const steelDarkMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.5, metalness: 0.65 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.8, 2.6), steelDarkMat);
+    base.position.y = 0.4;
+    const mast = new THREE.Mesh(new THREE.BoxGeometry(0.9, height, 0.9), yellowMat);
+    mast.position.y = height / 2;
+    mast.castShadow = true;
+    const jib = new THREE.Mesh(new THREE.BoxGeometry(11, 0.65, 0.7), yellowMat);
+    jib.position.set(2.2, height + 0.35, 0);
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.3, 1.4), steelDarkMat);
+    counter.position.set(-2.6, height + 0.3, 0);
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 5.5, 6), steelDarkMat);
+    cable.position.set(5.8, height - 2.6, 0);
+    const hook = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.6, 0.9), yellowMat);
+    hook.position.set(5.8, height - 5.4, 0);
+    crane.add(base, mast, jib, counter, cable, hook);
+    return crane;
+  };
+
+  const makeSiteBarriers = (x: number, z: number, w: number, d: number): THREE.Group => {
+    const grp = new THREE.Group();
+    grp.position.set(x, 0, z);
+    const orangeMat = new THREE.MeshStandardMaterial({ color: '#EA580C', roughness: 0.55 });
+    const padMat = new THREE.MeshStandardMaterial({ color: '#64748B', roughness: 0.9 });
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, d), padMat);
+    pad.position.y = 0.07;
+    pad.receiveShadow = true;
+    grp.add(pad);
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(w, 0.75, 0.35), orangeMat);
+    b1.position.set(0, 0.4, d / 2 - 0.3);
+    const b2 = b1.clone();
+    b2.position.set(0, 0.4, -d / 2 + 0.3);
+    grp.add(b1, b2);
+    return grp;
+  };
+
+  const concretePierMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.72, metalness: 0.08 });
+  const infraRoadMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.85, metalness: 0.05 });
+  const aquaMetroMat = new THREE.MeshStandardMaterial({ color: '#0EA5E9', roughness: 0.25, metalness: 0.5 });
+  const metroBodyMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.22, metalness: 0.45 });
+  const darkWindowMat = new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.15, metalness: 0.75 });
+  const cableGoldMat = new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.3, metalness: 0.8 });
+
+  // 1. METRO CORRIDOR (Elevated viaduct along x=38, z=-64..64, overhead clearance 6.8m)
+  const metroConst = new THREE.Group();
+  [-40, 0, 40].forEach((mz) => {
+    const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.8, 6.2, 12), concretePierMat);
+    pier.position.set(38, 3.1, mz);
+    pier.castShadow = true;
+    metroConst.add(pier);
+  });
+  metroConst.add(makeTowerCrane(34.5, -16, 15));
+  metroConst.visible = false;
+  cityGroup.add(metroConst);
+
+  const metroComp = new THREE.Group();
+  const viaduct = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.9, 132), concretePierMat);
+  viaduct.position.set(38, 6.8, 0);
+  viaduct.castShadow = true;
+  viaduct.receiveShadow = true;
+  metroComp.add(viaduct);
+  const railBed = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.16, 132), infraRoadMat);
+  railBed.position.set(38, 7.32, 0);
+  metroComp.add(railBed);
+  for (let mz = -56; mz <= 56; mz += 22) {
+    const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.78, 6.6, 12), concretePierMat);
+    pier.position.set(38, 3.3, mz);
+    pier.castShadow = true;
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.7, 1.4), concretePierMat);
+    cap.position.set(38, 6.2, mz);
+    metroComp.add(pier, cap);
+  }
+  // Elevated Metro Station Canopy at z = -16
+  const stCanopy = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.35, 18), aquaMetroMat);
+  stCanopy.position.set(38, 10.6, -16);
+  const stPlatform = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.5, 18), concretePierMat);
+  stPlatform.position.set(38, 7.15, -16);
+  metroComp.add(stCanopy, stPlatform);
+
+  // Live 3-Car Mumbai Metro Train
+  const metroTrainGroup = new THREE.Group();
+  metroTrainGroup.position.set(38, 7.4, 0);
+  [-7.4, 0, 7.4].forEach((cz) => {
+    const coach = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.2, 6.8), metroBodyMat);
+    coach.position.set(0, 1.25, cz);
+    coach.castShadow = true;
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.35, 6.82), aquaMetroMat);
+    stripe.position.set(0, 0.65, cz);
+    const winStrip = new THREE.Mesh(new THREE.BoxGeometry(2.33, 0.75, 5.9), darkWindowMat);
+    winStrip.position.set(0, 1.5, cz);
+    metroTrainGroup.add(coach, stripe, winStrip);
+  });
+  metroComp.add(metroTrainGroup);
+  metroComp.visible = false;
+  cityGroup.add(metroComp);
+
+  // 2. COASTAL ROAD & FLYOVER (x=-50, z=-58..42, elevated over sea edge)
+  const coastalConst = new THREE.Group();
+  for (let cz = -46; cz <= 34; cz += 20) {
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.85, 3.8, 12), concretePierMat);
+    p.position.set(-51, 1.9, cz);
+    coastalConst.add(p);
+  }
+  coastalConst.add(makeTowerCrane(-47, -12, 13));
+  coastalConst.visible = false;
+  cityGroup.add(coastalConst);
+
+  const coastalComp = new THREE.Group();
+  const cDeck = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.7, 104), infraRoadMat);
+  cDeck.position.set(-51, 4.1, -8);
+  cDeck.castShadow = true;
+  cDeck.receiveShadow = true;
+  coastalComp.add(cDeck);
+  const cSide = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.45, 104), concretePierMat);
+  cSide.position.set(-51, 3.65, -8);
+  coastalComp.add(cSide);
+  const cDivider = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.45, 104), concretePierMat);
+  cDivider.position.set(-51, 4.65, -8);
+  coastalComp.add(cDivider);
+  for (let cz = -52; cz <= 36; cz += 14) {
+    const leg1 = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.7, 4.2, 10), concretePierMat);
+    leg1.position.set(-53.4, 1.7, cz);
+    const leg2 = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.7, 4.2, 10), concretePierMat);
+    leg2.position.set(-48.6, 1.7, cz);
+    coastalComp.add(leg1, leg2);
+  }
+  coastalComp.visible = false;
+  cityGroup.add(coastalComp);
+
+  // 3. ATAL SETU CABLE-STAYED SEA LINK (x=-46..-125 over Arabian Sea, z=4)
+  const seaLinkConst = new THREE.Group();
+  const coffer = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.5, 2.2, 14), concretePierMat);
+  coffer.position.set(-82, 0.8, 4);
+  const pylonBase = new THREE.Mesh(new THREE.BoxGeometry(2.5, 12, 5.2), concretePierMat);
+  pylonBase.position.set(-82, 6, 4);
+  seaLinkConst.add(coffer, pylonBase, makeTowerCrane(-76, 8, 18));
+  seaLinkConst.visible = false;
+  cityGroup.add(seaLinkConst);
+
+  const seaLinkComp = new THREE.Group();
+  const bridgeDeck = new THREE.Mesh(new THREE.BoxGeometry(82, 0.85, 8.2), infraRoadMat);
+  bridgeDeck.position.set(-86, 4.3, 4);
+  bridgeDeck.castShadow = true;
+  seaLinkComp.add(bridgeDeck);
+  const bridgeTrim = new THREE.Mesh(new THREE.BoxGeometry(82, 0.4, 8.8), concretePierMat);
+  bridgeTrim.position.set(-86, 3.8, 4);
+  seaLinkComp.add(bridgeTrim);
+  [-72, -102].forEach((px) => {
+    const legN = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.35, 26, 12), concretePierMat);
+    legN.position.set(px, 12.5, 0.2);
+    legN.rotation.x = 0.14;
+    const legS = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.35, 26, 12), concretePierMat);
+    legS.position.set(px, 12.5, 7.8);
+    legS.rotation.x = -0.14;
+    const cross = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.4, 5.4), concretePierMat);
+    cross.position.set(px, 21.5, 4);
+    const beaconTop = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 10), new THREE.MeshBasicMaterial({ color: '#F59E0B' }));
+    beaconTop.position.set(px, 25.8, 4);
+    seaLinkComp.add(legN, legS, cross, beaconTop);
+
+    // Cable stays fanning from pylon top to deck
+    [-12, -7, 7, 12].forEach((dx) => {
+      const start = new THREE.Vector3(px, 24.2, 4);
+      const end = new THREE.Vector3(px + dx, 4.7, dx % 2 === 0 ? 0.5 : 7.5);
+      const dir = end.clone().sub(start);
+      const len = dir.length();
+      const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, len, 6), cableGoldMat);
+      cable.position.copy(start).addScaledVector(dir, 0.5);
+      cable.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+      seaLinkComp.add(cable);
+    });
+  });
+  seaLinkComp.visible = false;
+  cityGroup.add(seaLinkComp);
+
+  // 4. CIVIC SUPER-SPECIALTY HOSPITAL at (-17, 0, -48)
+  const hospConst = new THREE.Group();
+  hospConst.add(makeSiteBarriers(-17, -48, 18, 14), makeTowerCrane(-13, -44, 16));
+  const hospFrame = new THREE.Mesh(
+    new THREE.BoxGeometry(13, 6.5, 9),
+    new THREE.MeshStandardMaterial({ color: '#94A3B8', wireframe: true })
+  );
+  hospFrame.position.set(-17, 3.25, -48);
+  hospConst.add(hospFrame);
+  hospConst.visible = false;
+  cityGroup.add(hospConst);
+
+  const hospComp = new THREE.Group();
+  hospComp.position.set(-17, 0, -48);
+  const hospWhite = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.42, metalness: 0.08 });
+  const hospTeal = new THREE.MeshStandardMaterial({ color: '#0D9488', roughness: 0.28, metalness: 0.35 });
+  const crossRed = new THREE.MeshStandardMaterial({ color: '#EF4444', roughness: 0.35 });
+  const hospMain = new THREE.Mesh(new THREE.BoxGeometry(16, 11.5, 11), hospWhite);
+  hospMain.position.y = 5.75;
+  hospMain.castShadow = true;
+  const hospAtrium = new THREE.Mesh(new THREE.BoxGeometry(6.5, 13.5, 4.5), hospTeal);
+  hospAtrium.position.set(0, 6.75, 4.2);
+  const hospBay = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.45, 4.2), hospWhite);
+  hospBay.position.set(0, 3.2, 7.2);
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.9, 3.0, 0.3), crossRed);
+  crossV.position.set(0, 10.2, 6.55);
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.9, 0.3), crossRed);
+  crossH.position.set(0, 10.2, 6.55);
+  const heliPad = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 0.2, 20), infraRoadMat);
+  heliPad.position.set(0, 11.65, -1.5);
+  hospComp.add(hospMain, hospAtrium, hospBay, crossV, crossH, heliPad);
+  hospComp.visible = false;
+  cityGroup.add(hospComp);
+  addCollider(colliders, -17, -48, 8.6, 6.2);
+
+  // 5. WATER & SOLAR ENERGY PARK at (56, 0, -48)
+  const waterConst = new THREE.Group();
+  waterConst.add(makeSiteBarriers(56, -48, 17, 15), makeTowerCrane(52, -45, 14));
+  waterConst.visible = false;
+  cityGroup.add(waterConst);
+
+  const waterComp = new THREE.Group();
+  waterComp.position.set(56, 0, -48);
+  const solarMat = new THREE.MeshStandardMaterial({ color: '#1D4ED8', roughness: 0.14, metalness: 0.82 });
+  const tankMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.45, metalness: 0.2 });
+  [-4.2, 4.2].forEach((tx) => {
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.5, 6.5, 16), concretePierMat);
+    stem.position.set(tx, 3.25, -3.2);
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 2.8, 3.8, 20), tankMat);
+    tank.position.set(tx, 8.2, -3.2);
+    tank.castShadow = true;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.95, 0.16, 8, 24), aquaMetroMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.set(tx, 8.8, -3.2);
+    waterComp.add(stem, tank, ring);
+  });
+  [-5, 0, 5].forEach((sx) => {
+    const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.8, 8), concretePierMat);
+    stand.position.set(sx, 0.9, 3.8);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 2.6), solarMat);
+    panel.position.set(sx, 1.9, 3.8);
+    panel.rotation.x = 0.42;
+    waterComp.add(stand, panel);
+  });
+  waterComp.visible = false;
+  cityGroup.add(waterComp);
+  addCollider(colliders, 56, -48, 8.6, 7.6);
+
+  // 6. IT & INDUSTRIAL INNOVATION HUB at (56, 0, 20)
+  const itConst = new THREE.Group();
+  itConst.add(makeSiteBarriers(56, 20, 15, 15), makeTowerCrane(51, 23, 21));
+  const itCore = new THREE.Mesh(new THREE.BoxGeometry(8, 12, 8), concretePierMat);
+  itCore.position.set(56, 6, 20);
+  itConst.add(itCore);
+  itConst.visible = false;
+  cityGroup.add(itConst);
+
+  const itComp = new THREE.Group();
+  itComp.position.set(56, 0, 20);
+  const techGlassMat = new THREE.MeshStandardMaterial({ color: '#0284C7', roughness: 0.12, metalness: 0.85 });
+  const towerA = new THREE.Mesh(new THREE.BoxGeometry(6.8, 21, 6.8), techGlassMat);
+  towerA.position.set(-3.4, 10.5, -2.5);
+  towerA.castShadow = true;
+  const towerB = new THREE.Mesh(new THREE.BoxGeometry(6.5, 16, 6.5), techGlassMat);
+  towerB.position.set(3.6, 8, 3.2);
+  towerB.castShadow = true;
+  const skyBridge = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.2, 3.2), metroBodyMat);
+  skyBridge.position.set(0.1, 12.2, 0.4);
+  const crownRing = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.65, 7.2), cableGoldMat);
+  crownRing.position.set(-3.4, 21.2, -2.5);
+  itComp.add(towerA, towerB, skyBridge, crownRing);
+  itComp.visible = false;
+  cityGroup.add(itComp);
+  addCollider(colliders, 56, 20, 8.2, 8.2);
+
+  const infrastructureNodes: Record<InfrastructureProjectId, InfraNodePair> = {
+    metro_corridor: { construction: metroConst, completed: metroComp, status: 'planned' },
+    coastal_road: { construction: coastalConst, completed: coastalComp, status: 'planned' },
+    sea_link: { construction: seaLinkConst, completed: seaLinkComp, status: 'planned' },
+    civic_hospital: { construction: hospConst, completed: hospComp, status: 'planned' },
+    water_solar_grid: { construction: waterConst, completed: waterComp, status: 'planned' },
+    it_industrial_hub: { construction: itConst, completed: itComp, status: 'planned' },
+  };
+
+  clickableMeshes.push(viaduct, bridgeDeck, hospMain, itComp, waterComp, coastalComp);
+
   return {
     cityGroup,
     colliders,
@@ -683,6 +976,8 @@ export function buildMumbaiCivicDistrict(
     partyTrimMat,
     seaMaterial: seaMat,
     seaUniforms,
+    infrastructureNodes,
+    metroTrainGroup,
   };
 }
 

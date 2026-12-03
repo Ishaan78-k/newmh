@@ -8,6 +8,8 @@ import {
   Radio,
   Search,
   SkipForward,
+  UserPlus,
+  Vote,
   X,
 } from 'lucide-react';
 import {
@@ -23,6 +25,8 @@ interface LiveCountingBroadcastProps {
   state: GameState;
   onUpdateState: (updater: (prev: GameState) => GameState, toast?: string) => void;
   onProceedToGovernance: () => void;
+  onProceedToPoach?: () => void;
+  onProceedToInternalVote?: () => void;
   onClose: () => void;
 }
 
@@ -32,6 +36,8 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
   state,
   onUpdateState,
   onProceedToGovernance,
+  onProceedToPoach,
+  onProceedToInternalVote,
   onClose,
 }) => {
   const [viewMode, setViewMode] = useState<BroadcastViewMode>('statewide');
@@ -268,6 +274,24 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
               </>
             ) : (
               <>
+                {onProceedToInternalVote && live.electionType !== 'lok_sabha' && (
+                  <button
+                    onClick={onProceedToInternalVote}
+                    className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Vote className="w-4 h-4" />
+                    Internal Vote (3 Picks)
+                  </button>
+                )}
+                {onProceedToPoach && (
+                  <button
+                    onClick={onProceedToPoach}
+                    className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    Buy / Acquire Winners (+Seats)
+                  </button>
+                )}
                 {live.electionType !== 'lok_sabha' && (
                   <button
                     onClick={onProceedToGovernance}

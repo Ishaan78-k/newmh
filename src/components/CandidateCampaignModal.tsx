@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
   Check,
+  Crosshair,
   Megaphone,
   Radio,
   Search,
@@ -14,14 +15,17 @@ import {
   assignPlayerTicket,
   autoAssignPlayerTickets,
   CAMPAIGN_ACTION_COSTS,
+  computePoliticianPowerScore,
+  deployStrongCounterCandidate,
   executeCampaignAction,
   generateCampaignReport,
   getAllianceAllocatedPartyForSeat,
   initializeLiveElection,
+  searchAllPartyElectionCandidates,
 } from '../engine/simulation';
 import { soundEngine } from '../engine/audio';
 import { CampaignActionType, ElectionType, GameState } from '../types/game';
-import { PoliticianPortrait } from './PartyVisuals';
+import { PartySymbolIcon, PoliticianPortrait } from './PartyVisuals';
 
 interface CandidateCampaignModalProps {
   state: GameState;
@@ -37,10 +41,12 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
   onClose,
 }) => {
   const [electionType, setElectionType] = useState<ElectionType>(state.activeElectionType);
-  const [subTab, setSubTab] = useState<'tickets' | 'campaign' | 'report'>('tickets');
+  const [subTab, setSubTab] = useState<'tickets' | 'intel' | 'campaign' | 'report'>('tickets');
   const [selectedRegion, setSelectedRegion] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unassigned' | 'strong' | 'swing' | 'weak'>('all');
   const [search, setSearch] = useState('');
+  const [intelQuery, setIntelQuery] = useState('');
+  const [intelPartyFilter, setIntelPartyFilter] = useState<string>('ALL');
   const [selectedConstId, setSelectedConstId] = useState<string>(
     state.constituencies[state.activeElectionType][0]?.id || ''
   );
@@ -64,11 +70,33 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
       if (statusFilter === 'weak' && !weakSet.has(c.id)) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        return c.name.toLowerCase().includes(q) || c.district.toLowerCase().includes(q);
+        if (c.name.toLowerCase().includes(q) || c.district.toLowerCase().includes(q)) return true;
+        const playerTid = state.tickets[electionType]?.[c.id];
+        const playerPol = playerTid ? state.politicians[playerTid] : null;
+        if (playerPol && playerPol.fullName.toLowerCase().includes(q)) return true;
+        const rivals = state.allPartyTickets[electionType]?.[c.id] || {};
+        return Object.values(rivals).some((polId) => state.politicians[polId]?.fullName.toLowerCase().includes(q));
       }
       return true;
     });
-  }, [seats, selectedRegion, statusFilter, search, electionType, state.tickets, strongSet, swingSet, weakSet]);
+  }, [
+    seats,
+    selectedRegion,
+    statusFilter,
+    search,
+    electionType,
+    state.tickets,
+    state.allPartyTickets,
+    state.politicians,
+    strongSet,
+    swingSet,
+    weakSet,
+  ]);
+
+  const intelResults = useMemo(
+    () => searchAllPartyElectionCandidates(state, electionType, intelQuery, intelPartyFilter),
+    [state, electionType, intelQuery, intelPartyFilter]
+  );
 
   const activeSeat = seats.find((c) => c.id === selectedConstId) || filteredSeats[0] || seats[0];
   const assignedCount = Object.keys(state.tickets[electionType]).length;
@@ -102,6 +130,15 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
       setLastReaction(`Auto-nominated candidates across ${added} remaining open constituencies.`);
       return nextState;
     }, 'Remaining open party tickets distributed!');
+  };
+
+  const handleDeployCounterCandidate = (constituencyId: string) => {
+    soundEngine.playStamp();
+    onUpdateState((prev) => {
+      const { nextState, message } = deployStrongCounterCandidate(prev, electionType, constituencyId);
+      setLastReaction(message);
+      return nextState;
+    }, 'Strong counter-candidate deployed to constituency!');
   };
 
   const handleCampaignAction = (actionType: CampaignActionType) => {
@@ -184,6 +221,7 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
           <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800 overflow-x-auto max-w-full">
             {[
               { id: 'tickets', label: 'Candidate Tickets', icon: UserCheck },
+              { id: 'intel', label: 'All-Party Search & Counter', icon: Crosshair },
               { id: 'campaign', label: 'Campaign Actions', icon: Megaphone },
               { id: 'report', label: 'Projection Reports', icon: BarChart3 },
             ].map((t) => {
@@ -192,7 +230,7 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
                 <button
                   key={t.id}
                   onClick={() => setSubTab(t.id as typeof subTab)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                     subTab === t.id ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
@@ -224,7 +262,7 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                     <input
                       type="text"
-                      placeholder="Search seat or district..."
+                      placeholder="Search seat, district or candidate..."
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       className="w-full pl-8 pr-2.5 py-2 text-xs rounded-lg bg-slate-900 border border-slate-800 text-white"
@@ -338,6 +376,47 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
                       </div>
                     </div>
 
+                    <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-slate-200">
+                          Declared Rival Nominees in {activeSeat.name}
+                        </div>
+                        <button
+                          onClick={() => handleDeployCounterCandidate(activeSeat.id)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" />
+                          Deploy Strong Counter-Candidate
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {Object.entries(state.allPartyTickets[electionType]?.[activeSeat.id] || {})
+                          .filter(([pid]) => pid !== state.playerPartyId)
+                          .map(([pid, polId]) => {
+                            const rivalPol = state.politicians[polId];
+                            const rivalParty = state.parties[pid];
+                            if (!rivalPol || !rivalParty) return null;
+                            return (
+                              <div
+                                key={`${pid}_${polId}`}
+                                className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <PartySymbolIcon symbolId={rivalParty.symbolId} color={rivalParty.primaryColor} size={18} />
+                                  <div className="min-w-0">
+                                    <div className="text-[11px] font-bold text-white truncate">{rivalPol.fullName}</div>
+                                    <div className="text-[10px] text-slate-400 truncate">{rivalParty.shortName}</div>
+                                  </div>
+                                </div>
+                                <span className="text-[10px] font-bold text-amber-400 tabular-nums shrink-0">
+                                  Pwr {computePoliticianPowerScore(rivalPol)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+
                     <div className="text-xs text-slate-400">
                       Select an internal leader, recruit from another party, or endorse an Independent candidate:
                     </div>
@@ -396,6 +475,127 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
                   </>
                 )}
               </div>
+            </div>
+          )}
+
+          {subTab === 'intel' && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-white">
+                      Pre-Election All-Party Candidate Intelligence ({electionType.replace('_', ' ').toUpperCase()})
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Search any candidate by name (for example, &ldquo;Rohit&rdquo;) across BJP, Congress, Shiv Sena, UBT, NCP, MNS &amp; Independents to see which seat they are contesting and field your strongest counter-candidate.
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold text-amber-400 tabular-nums">
+                    {intelResults.length.toLocaleString()} Matches
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2.5">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="Search candidate name (e.g. Rohit), party, seat, or district..."
+                      value={intelQuery}
+                      onChange={(e) => setIntelQuery(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-white"
+                    />
+                  </div>
+                  <select
+                    value={intelPartyFilter}
+                    onChange={(e) => setIntelPartyFilter(e.target.value)}
+                    className="px-3 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-white"
+                  >
+                    <option value="ALL">All Political Parties</option>
+                    {Object.values(state.parties).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.shortName} — {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {intelResults.slice(0, 60).map((item) => {
+                  const playerScore = item.playerNominee ? computePoliticianPowerScore(item.playerNominee) : 0;
+                  const isStronger = playerScore >= item.powerScore;
+                  return (
+                    <div
+                      key={`${item.constituency.id}_${item.party.id}_${item.politician.id}`}
+                      className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex flex-col justify-between gap-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <PoliticianPortrait politician={item.politician} partyColor={item.party.primaryColor} size={46} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-sm font-bold text-white truncate">{item.politician.fullName}</span>
+                              <PartySymbolIcon symbolId={item.party.symbolId} color={item.party.primaryColor} size={18} />
+                            </div>
+                            <div className="text-xs text-slate-300 font-medium truncate">
+                              {item.party.shortName} · {item.party.name}
+                            </div>
+                            <div className="text-xs text-amber-300 font-semibold mt-0.5 truncate">
+                              Standing In: #{item.constituency.number} {item.constituency.name} · {item.constituency.district} ({item.constituency.region})
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="text-xs font-extrabold text-amber-400">Power {item.powerScore}</div>
+                          <div className="text-[11px] text-slate-400">Pop {item.politician.popularity}</div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs min-w-0">
+                          {item.partnerAllocatedParty && item.partnerAllocatedParty.id !== state.playerPartyId ? (
+                            <span className="text-sky-400 font-semibold">
+                              Alliance Seat: {item.partnerAllocatedParty.shortName}
+                            </span>
+                          ) : item.playerNominee ? (
+                            <span className={isStronger ? 'text-emerald-400 font-semibold' : 'text-rose-300 font-semibold'}>
+                              Your Nominee: {item.playerNominee.fullName} (Power {playerScore})
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Your Seat Ticket: Open / Unassigned</span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            onClick={() => handleDeployCounterCandidate(item.constituency.id)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Crosshair className="w-3.5 h-3.5" />
+                            Deploy Strong Counter
+                          </button>
+                          <button
+                            onClick={() => {
+                              setSelectedConstId(item.constituency.id);
+                              setSubTab('tickets');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Inspect Seat
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {intelResults.length === 0 && (
+                <div className="p-8 rounded-xl bg-slate-900/60 border border-slate-800 text-center text-xs text-slate-400">
+                  No matching candidates found across party lists. Try another name, district, or switch party filter to All Political Parties.
+                </div>
+              )}
             </div>
           )}
 

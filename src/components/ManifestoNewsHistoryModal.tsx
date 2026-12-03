@@ -324,12 +324,27 @@ export const ManifestoNewsHistoryModal: React.FC<ManifestoNewsHistoryModalProps>
                         className={`p-3 rounded-lg border text-xs space-y-1 ${
                           rec.decision === 'lathi_charge'
                             ? 'bg-rose-950/30 border-rose-700/50'
+                            : rec.decision === 'military_protection'
+                            ? 'bg-lime-950/25 border-lime-700/45'
                             : 'bg-emerald-950/25 border-emerald-700/40'
                         }`}
                       >
                         <div className="flex items-center justify-between font-bold">
-                          <span className={rec.decision === 'lathi_charge' ? 'text-rose-300' : 'text-emerald-300'}>
-                            {rec.decision === 'lathi_charge' ? 'Police Lathi Charge' : 'Peaceful Dialogue'} (Day {rec.day})
+                          <span
+                            className={
+                              rec.decision === 'lathi_charge'
+                                ? 'text-rose-300'
+                                : rec.decision === 'military_protection'
+                                ? 'text-lime-300'
+                                : 'text-emerald-300'
+                            }
+                          >
+                            {rec.decision === 'lathi_charge'
+                              ? 'Police Lathi Charge'
+                              : rec.decision === 'military_protection'
+                              ? 'Military Protection Escort'
+                              : 'Peaceful Dialogue'}{' '}
+                            (Day {rec.day})
                           </span>
                           <span className="tabular-nums">
                             {rec.nextElectionImpact > 0 ? `+${rec.nextElectionImpact}` : rec.nextElectionImpact} Poll Pts

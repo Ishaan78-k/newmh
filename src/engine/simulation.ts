@@ -27,19 +27,128 @@ import {
   ElectionType,
   GameState,
   IdeologyType,
+  InfrastructureProject,
+  InfrastructureProjectId,
+  InternalPositionVoteResult,
+  InternalVoteNomineeResult,
+  InternalVotePositionId,
   LiveElectionState,
+  LoanPackageId,
   MaharashtraRegion,
   NewsItem,
   Party,
   PartyEvent,
+  PartyLoan,
   PartySplitRecord,
   PartySymbolId,
+  PoachedWinnerRecord,
   Politician,
   ProtestLocationId,
   SocialAuthorType,
   SocialPost,
   TicketDecisionResult,
 } from '../types/game';
+
+export function createDefaultInfrastructureProjects(): InfrastructureProject[] {
+  return [
+    {
+      id: 'metro_corridor',
+      name: 'Mumbai Metro Aqua & Green Extension',
+      category: 'Transit & Rail',
+      districtFocus: 'Mumbai Suburban',
+      regionFocus: 'Mumbai',
+      stateCostCr: 3400,
+      partyCoFundCr: 8,
+      civicIssueBoost: 'Public Transport',
+      issueBoostAmount: 18,
+      regionalSwingBoost: 5.5,
+      trustBoost: 3.5,
+      status: 'planned',
+      progressPct: 0,
+      description: 'Elevated viaduct & live driverless metro corridor linking South Mumbai to suburban hubs.',
+    },
+    {
+      id: 'coastal_road',
+      name: 'Mumbai Coastal Road & Worli Flyover',
+      category: 'Expressways & Bridges',
+      districtFocus: 'Mumbai City',
+      regionFocus: 'Mumbai',
+      stateCostCr: 2900,
+      partyCoFundCr: 7,
+      civicIssueBoost: 'Roads',
+      issueBoostAmount: 20,
+      regionalSwingBoost: 5.0,
+      trustBoost: 3.0,
+      status: 'planned',
+      progressPct: 0,
+      description: 'Signal-free coastal expressway viaduct relieving Marine Drive & South-Central traffic.',
+    },
+    {
+      id: 'sea_link',
+      name: 'Atal Setu Harbour Cable-Stayed Sea Link',
+      category: 'Expressways & Bridges',
+      districtFocus: 'Raigad',
+      regionFocus: 'Konkan',
+      stateCostCr: 4200,
+      partyCoFundCr: 10,
+      civicIssueBoost: 'Roads',
+      issueBoostAmount: 16,
+      regionalSwingBoost: 5.5,
+      trustBoost: 3.5,
+      status: 'planned',
+      progressPct: 0,
+      description: 'Twin-pylon cable-stayed sea bridge extending over the Arabian Sea toward Navi Mumbai & Konkan.',
+    },
+    {
+      id: 'civic_hospital',
+      name: 'Maharashtra Super-Specialty Civic Hospital',
+      category: 'Healthcare & Civic',
+      districtFocus: 'Mumbai City',
+      regionFocus: 'Mumbai',
+      stateCostCr: 2100,
+      partyCoFundCr: 6,
+      civicIssueBoost: 'Healthcare',
+      issueBoostAmount: 22,
+      regionalSwingBoost: 4.5,
+      trustBoost: 4.0,
+      status: 'planned',
+      progressPct: 0,
+      description: 'Multi-specialty public trauma & medical college campus with helipad and cashless citizen care.',
+    },
+    {
+      id: 'water_solar_grid',
+      name: '24x7 Water Supply Grid & Solar Park',
+      category: 'Water & Clean Energy',
+      districtFocus: 'Chhatrapati Sambhajinagar',
+      regionFocus: 'Marathwada',
+      stateCostCr: 2500,
+      partyCoFundCr: 7,
+      civicIssueBoost: 'Water Supply',
+      issueBoostAmount: 20,
+      regionalSwingBoost: 6.0,
+      trustBoost: 3.5,
+      status: 'planned',
+      progressPct: 0,
+      description: 'Clean water storage reservoirs, drought-resilient pipeline network & solar energy generation.',
+    },
+    {
+      id: 'it_industrial_hub',
+      name: 'Maharashtra IT & Industrial Innovation Hub',
+      category: 'Industry & Jobs',
+      districtFocus: 'Pune',
+      regionFocus: 'Western Maharashtra',
+      stateCostCr: 3600,
+      partyCoFundCr: 9,
+      civicIssueBoost: 'Employment',
+      issueBoostAmount: 22,
+      regionalSwingBoost: 5.5,
+      trustBoost: 3.5,
+      status: 'planned',
+      progressPct: 0,
+      description: 'Twin-tower tech & manufacturing corridor generating youth jobs and +₹12 Cr tax/treasury returns.',
+    },
+  ];
+}
 
 export interface NewCampaignConfig {
   mode: 'existing' | 'custom';
@@ -259,6 +368,10 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     criminalHistory: [],
     partySplits: [],
     visitingLeader: null,
+    infrastructureProjects: createDefaultInfrastructureProjects(),
+    poachedWinners: [],
+    loans: [],
+    internalVoteHistory: [],
     worldZone: 'mumbai_city',
   };
 
@@ -920,6 +1033,7 @@ export function executeCampaignAction(
   party.publicTrust = Math.min(99, Number((party.publicTrust + cfg.trustGain).toFixed(1)));
   next.day += 1;
   next.campaignDaysRemaining = Math.max(0, next.campaignDaysRemaining - 1);
+  processLoanDailyInstallments(next);
 
   const seats = next.constituencies[electionType];
   let affected = 0;
@@ -1904,20 +2018,22 @@ export function enactControversialExecutiveOrder(
   next.protest = {
     active: true,
     location,
-    title: `Citizens Protest Outside ${PROTEST_LOCATION_LABELS[location]}`,
+    title: `100 Protesters Surround Your VIP Car`,
     reason: `${policyTitle}: ${protestReason}`,
-    crowdCount: 16,
-    policeCalled: false,
-    currentOrder: 'none',
+    crowdCount: 100,
+    policeCalled: true,
+    militaryCalled: false,
+    currentOrder: 'cordon',
     startedDay: next.day,
+    surroundCar: true,
   };
 
   next.news.unshift({
     id: `news_exec_${Date.now()}`,
     day: next.day,
     category: 'BREAKING',
-    headline: `Public Outcry Over "${policyTitle}" — Crowds March Outside ${PROTEST_LOCATION_LABELS[location]}`,
-    summary: `${protestReason} Party funds rose by ₹${treasuryGainCr} Cr, but public trust fell (-4.5%) and citizens gathered outside. (Fictional Simulation)`,
+    headline: `100 Protesters Surround VIP Car Over "${policyTitle}" — Police Hold Lathi Perimeter`,
+    summary: `${protestReason} Party funds rose by ₹${treasuryGainCr} Cr, but public trust fell (-4.5%). All car police stepped out around your SUV using lathis purely to block the crowd without hitting anyone. (Fictional Simulation)`,
     isFictionalDisclaimer: true,
   });
 
@@ -1925,8 +2041,8 @@ export function enactControversialExecutiveOrder(
     authorName: 'Citizen Action Mumbai',
     handle: '@VoiceOfMumbai',
     authorType: 'citizen',
-    content: `Massive anger over "${policyTitle}"! Protesters are already gathering outside ${PROTEST_LOCATION_LABELS[location]}. Will the leadership listen?`,
-    hashtags: ['#MumbaiProtest', `#${PROTEST_LOCATION_LABELS[location].replace(/\s+/g, '')}`],
+    content: `Massive outrage over "${policyTitle}"! 100 protesters have blocked the VIP SUV on Mumbai boulevard while car police hold a protective lathi ring around the leader.`,
+    hashtags: ['#MumbaiProtest', '#CarBlockade', `#${PROTEST_LOCATION_LABELS[location].replace(/\s+/g, '')}`],
     sentiment: 'critical',
   });
 
@@ -1959,9 +2075,69 @@ export function callPoliceForProtest(state: GameState): GameState {
     day: next.day,
     category: 'GOVERNMENT',
     headline: `Mumbai Police Riot Squad Deployed Outside ${PROTEST_LOCATION_LABELS[next.protest!.location]}`,
-    summary: `Police officers armed with wooden lathis take positions outside ${PROTEST_LOCATION_LABELS[next.protest!.location]} awaiting leadership orders. (Fictional Simulation)`,
+    summary: `Police officers armed with wooden lathis take positions holding a defensive ring awaiting leadership orders. (Fictional Simulation)`,
     isFictionalDisclaimer: true,
   });
+  return next;
+}
+
+export function callMilitaryProtection(state: GameState): GameState {
+  if (!state.protest || !state.protest.active) return state;
+  const next = structuredClone(state);
+  if (!next.publicOrderHistory) next.publicOrderHistory = [];
+  if (!next.news) next.news = [];
+  if (!next.socialFeed) next.socialFeed = [];
+
+  const protest = next.protest!;
+  if (protest.againstPlayer) {
+    return executeForcedResignation(
+      next,
+      'Attempted to summon armed military convoy against citizens protesting a criminal offense — Governor & Party Board forced immediate resignation!'
+    );
+  }
+
+  const party = next.parties[next.playerPartyId];
+  if (!party) return state;
+
+  protest.policeCalled = true;
+  protest.militaryCalled = true;
+  protest.currentOrder = 'military_protection';
+
+  party.publicTrust = Math.max(10, Number((party.publicTrust - 2.0).toFixed(1)));
+  next.nextElectionSwingPenalty = Number(((next.nextElectionSwingPenalty || 0) - 1.2).toFixed(1));
+  if (next.stateGovernment.formed) {
+    next.stateGovernment.publicSatisfaction = Math.max(10, next.stateGovernment.publicSatisfaction - 2);
+  }
+
+  const locName = PROTEST_LOCATION_LABELS[protest.location] || 'Civic Boulevard';
+  next.publicOrderHistory.unshift({
+    id: `poh_${Date.now()}`,
+    day: next.day,
+    title: protest.title,
+    decision: 'military_protection',
+    nextElectionImpact: -1.2,
+    trustDelta: -2.0,
+    summary: `Deployed Military Convoy & Soldiers to protect VIP car and escort ${protest.crowdCount} protesters clear safely without baton violence.`,
+  });
+
+  next.news.unshift({
+    id: `news_mil_${Date.now()}`,
+    day: next.day,
+    category: 'GOVERNMENT',
+    headline: `Military Protection Convoy Deployed Around VIP Car — 100 Protesters Escorted Clear`,
+    summary: `Armored Army vehicles and soldiers arrived near ${locName}, creating a calm perimeter around the leader's SUV and clearing protesters safely without lathi beatings. (Fictional Simulation)`,
+    isFictionalDisclaimer: true,
+  });
+
+  pushSocialPost(next, {
+    authorName: 'Mumbai Live Traffic & Civic',
+    handle: '@MumbaiCivicLive',
+    authorType: 'journalist',
+    content: `Military protection trucks and soldiers just escorted the 100-person tax protest safely clear of the VIP SUV near ${locName}. Leader remained seated inside without baton clashes.`,
+    hashtags: ['#MilitaryProtection', '#Mumbai', '#CivicOrder'],
+    sentiment: 'neutral',
+  });
+
   return next;
 }
 
@@ -2980,3 +3156,1116 @@ export const ALL_MAHARASHTRA_REGIONS: MaharashtraRegion[] = [
   'Vidarbha',
   'North Maharashtra',
 ];
+
+// ==================================================
+// PRE-ELECTION ALL-PARTY CANDIDATE INTEL & COUNTER-DEPLOY
+// ==================================================
+
+export interface AllPartyCandidateSearchItem {
+  politician: Politician;
+  party: Party;
+  constituency: Constituency;
+  powerScore: number;
+  playerNominee: Politician | null;
+  partnerAllocatedParty: Party | null;
+}
+
+export function computePoliticianPowerScore(pol: Politician): number {
+  return Math.round(
+    pol.popularity * 0.35 + pol.localInfluence * 0.3 + pol.campaignStrength * 0.2 + pol.leadership * 0.15
+  );
+}
+
+export function searchAllPartyElectionCandidates(
+  state: GameState,
+  electionType: ElectionType,
+  query: string,
+  partyFilter = 'ALL'
+): AllPartyCandidateSearchItem[] {
+  const q = query.trim().toLowerCase();
+  const seats = state.constituencies[electionType];
+  const results: AllPartyCandidateSearchItem[] = [];
+
+  for (const c of seats) {
+    const seatTickets = state.allPartyTickets[electionType]?.[c.id] || {};
+    const playerTicketId = state.tickets[electionType]?.[c.id];
+    const playerNominee = playerTicketId ? state.politicians[playerTicketId] || null : null;
+    const partnerPartyId = getAllianceAllocatedPartyForSeat(state, electionType, c.id);
+    const partnerAllocatedParty = partnerPartyId ? state.parties[partnerPartyId] || null : null;
+
+    for (const [pid, polId] of Object.entries(seatTickets)) {
+      if (partyFilter !== 'ALL' && pid !== partyFilter) continue;
+      const pol = state.politicians[polId];
+      const party = state.parties[pid];
+      if (!pol || !party) continue;
+
+      if (q) {
+        const hay = `${pol.fullName} ${party.shortName} ${party.name} ${c.name} ${c.district} ${c.region}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+
+      results.push({
+        politician: pol,
+        party,
+        constituency: c,
+        powerScore: computePoliticianPowerScore(pol),
+        playerNominee,
+        partnerAllocatedParty,
+      });
+    }
+  }
+
+  return results.sort((a, b) => b.powerScore - a.powerScore);
+}
+
+export function deployStrongCounterCandidate(
+  state: GameState,
+  electionType: ElectionType,
+  constituencyId: string
+): { nextState: GameState; candidateName: string; seatName: string; message: string } {
+  const constituency = state.constituencies[electionType].find((c) => c.id === constituencyId);
+  if (!constituency) {
+    return { nextState: state, candidateName: '', seatName: '', message: 'Constituency not found.' };
+  }
+
+  const allocated = getAllianceAllocatedPartyForSeat(state, electionType, constituencyId);
+  if (allocated && allocated !== state.playerPartyId) {
+    return {
+      nextState: state,
+      candidateName: '',
+      seatName: constituency.name,
+      message: `Seat allocated to alliance partner ${state.parties[allocated]?.shortName}. Renegotiate alliance first.`,
+    };
+  }
+
+  const usedInElection = new Set<string>(Object.values(state.tickets[electionType]));
+  const currentId = state.tickets[electionType][constituencyId];
+  const currentScore =
+    currentId && state.politicians[currentId] ? computePoliticianPowerScore(state.politicians[currentId]) : 0;
+
+  const candidates = Object.values(state.politicians)
+    .filter(
+      (p) =>
+        p.partyId === state.playerPartyId &&
+        p.id !== 'pol_player_president' &&
+        p.status === 'active' &&
+        (!usedInElection.has(p.id) || p.id === currentId)
+    )
+    .sort((a, b) => {
+      const aScore = computePoliticianPowerScore(a) + (a.district === constituency.district ? 14 : 0);
+      const bScore = computePoliticianPowerScore(b) + (b.district === constituency.district ? 14 : 0);
+      return bScore - aScore;
+    });
+
+  let chosen = candidates[0];
+  const workingState = structuredClone(state);
+
+  // If all existing party leaders are already fielded or stronger candidate needed, promote a fresh district heavyweight!
+  if (!chosen || computePoliticianPowerScore(chosen) <= currentScore) {
+    const usedNames = new Set<string>(Object.values(workingState.politicians).map((p) => p.fullName));
+    const minted = mintUniqueCandidate(
+      workingState,
+      usedNames,
+      workingState.playerPartyId,
+      constituency.district,
+      constituency.id,
+      88000 + workingState.day * 97 + constituency.number * 13,
+      electionType
+    );
+    minted.popularity = Math.min(96, Math.max(78, currentScore + 10));
+    minted.localInfluence = Math.min(95, Math.max(76, currentScore + 8));
+    minted.campaignStrength = Math.min(95, Math.max(77, currentScore + 9));
+    minted.leadership = Math.min(92, Math.max(72, currentScore + 6));
+    minted.bio = `Star district contender drafted by Party President specifically for ${constituency.name}.`;
+    chosen = minted;
+  }
+
+  const { nextState, result } = assignPlayerTicket(workingState, electionType, constituencyId, chosen.id);
+  return {
+    nextState,
+    candidateName: chosen.fullName,
+    seatName: constituency.name,
+    message: `Deployed strong contender ${chosen.fullName} (Power ${computePoliticianPowerScore(chosen)}) to contest ${constituency.name}! ${result.message}`,
+  };
+}
+
+// ==================================================
+// REAL INFRASTRUCTURE DEVELOPMENT SYSTEM
+// ==================================================
+
+export function startOrAdvanceInfrastructureProject(
+  state: GameState,
+  projectId: InfrastructureProjectId,
+  fundingMode: 'govt_budget' | 'party_fund'
+): { nextState: GameState; summary: string; error?: string } {
+  const next = structuredClone(state);
+  const proj = (next.infrastructureProjects || []).find((p) => p.id === projectId);
+  const party = next.parties[next.playerPartyId];
+  if (!proj || !party) {
+    return { nextState: state, summary: '', error: 'Infrastructure project unavailable.' };
+  }
+  if (proj.status === 'completed') {
+    return { nextState: state, summary: '', error: `${proj.name} is already completed and operational.` };
+  }
+
+  const isStarting = proj.status === 'planned';
+  const govtFormed = next.stateGovernment.formed || next.municipalGovernment.formed;
+  const stateStageCost = Math.round(proj.stateCostCr * 0.5);
+  const partyStageCost = Number((proj.partyCoFundCr * 0.5).toFixed(1));
+
+  if (fundingMode === 'govt_budget') {
+    if (!govtFormed) {
+      return {
+        nextState: state,
+        summary: '',
+        error: 'Form State Government or BMC Mayor administration first to spend Capital Govt Budget, or use Party Civic Seed Fund.',
+      };
+    }
+    if (next.stateGovernment.formed) {
+      if (next.stateGovernment.stateBudgetCr < stateStageCost) {
+        return {
+          nextState: state,
+          summary: '',
+          error: `Insufficient State Budget (needs ₹${stateStageCost.toLocaleString()} Cr).`,
+        };
+      }
+      next.stateGovernment.stateBudgetCr -= stateStageCost;
+    } else {
+      if (next.municipalGovernment.municipalBudgetCr < stateStageCost) {
+        return {
+          nextState: state,
+          summary: '',
+          error: `Insufficient BMC Budget (needs ₹${stateStageCost.toLocaleString()} Cr).`,
+        };
+      }
+      next.municipalGovernment.municipalBudgetCr -= stateStageCost;
+    }
+  } else {
+    if (party.treasuryCr < partyStageCost) {
+      return {
+        nextState: state,
+        summary: '',
+        error: `Insufficient Party Treasury (needs ₹${partyStageCost} Cr for CSR & Civic Works mobilization).`,
+      };
+    }
+    party.treasuryCr = Number((party.treasuryCr - partyStageCost).toFixed(1));
+  }
+
+  if (isStarting) {
+    proj.status = 'under_construction';
+    proj.progressPct = 50;
+    proj.startedDay = next.day;
+
+    const issueGain = Math.round(proj.issueBoostAmount * 0.4);
+    next.municipalGovernment.civicScores[proj.civicIssueBoost] = Math.min(
+      99,
+      (next.municipalGovernment.civicScores[proj.civicIssueBoost] || 55) + issueGain
+    );
+    party.publicTrust = Math.min(99, Number((party.publicTrust + proj.trustBoost * 0.4).toFixed(1)));
+
+    for (const type of ['vidhan_sabha', 'lok_sabha', 'bmc'] as ElectionType[]) {
+      for (const c of next.constituencies[type]) {
+        if (c.region === proj.regionFocus || c.district === proj.districtFocus) {
+          c.campaignBoostByParty[party.id] =
+            (c.campaignBoostByParty[party.id] || 0) + proj.regionalSwingBoost * 0.4;
+        }
+      }
+    }
+
+    next.news.unshift({
+      id: `news_infra_start_${Date.now()}`,
+      day: next.day,
+      category: 'GOVERNMENT',
+      headline: `Construction Launched: ${proj.name}`,
+      summary: `${party.shortName} breaks ground on ${proj.name} in ${proj.districtFocus}, deploying cranes and civil engineers on site. (Fictional Simulation)`,
+      isFictionalDisclaimer: true,
+    });
+
+    pushSocialPost(next, {
+      authorName: `${party.shortName} Development Cell`,
+      handle: `@${party.shortName}Infra`,
+      authorType: 'player_party',
+      partyId: party.id,
+      content: `Bhoomi Pujan done! Work is now live on ${proj.name} (${proj.districtFocus}). Real 3D Mumbai transformation underway!`,
+      hashtags: ['#MaharashtraInfra', `#${proj.category.replace(/[^A-Za-z]/g, '')}`],
+      sentiment: 'positive',
+    });
+
+    return {
+      nextState: next,
+      summary: `${proj.name} construction started (50%) — visible in 3D Mumbai!`,
+    };
+  }
+
+  // Advance 'under_construction' -> 'completed' (100%)
+  proj.status = 'completed';
+  proj.progressPct = 100;
+  proj.completedDay = next.day;
+
+  const remIssueGain = Math.ceil(proj.issueBoostAmount * 0.6);
+  next.municipalGovernment.civicScores[proj.civicIssueBoost] = Math.min(
+    100,
+    (next.municipalGovernment.civicScores[proj.civicIssueBoost] || 55) + remIssueGain
+  );
+  party.publicTrust = Math.min(99, Number((party.publicTrust + proj.trustBoost * 0.65).toFixed(1)));
+  next.stateGovernment.publicSatisfaction = Math.min(100, next.stateGovernment.publicSatisfaction + 4);
+
+  for (const type of ['vidhan_sabha', 'lok_sabha', 'bmc'] as ElectionType[]) {
+    for (const c of next.constituencies[type]) {
+      const mult = c.district === proj.districtFocus ? 0.9 : c.region === proj.regionFocus ? 0.65 : 0.2;
+      c.campaignBoostByParty[party.id] =
+        (c.campaignBoostByParty[party.id] || 0) + proj.regionalSwingBoost * mult;
+    }
+  }
+
+  if (proj.id === 'it_industrial_hub') {
+    party.treasuryCr = Number((party.treasuryCr + 12).toFixed(1));
+    next.stateGovernment.stateBudgetCr += 8500;
+  }
+
+  next.news.unshift({
+    id: `news_infra_done_${Date.now()}`,
+    day: next.day,
+    category: 'BREAKING',
+    headline: `Inaugurated: ${proj.name} Now Operational in 3D Mumbai!`,
+    summary: `Citizens welcome completion of ${proj.name}. ${proj.civicIssueBoost} score surges +${proj.issueBoostAmount} and voter support jumps across ${proj.regionFocus}. (Fictional Simulation)`,
+    isFictionalDisclaimer: true,
+  });
+
+  pushSocialPost(next, {
+    authorName: 'Mumbai Infrastructure Tracker',
+    handle: '@MahaInfraLive',
+    authorType: 'citizen',
+    content: `What a landmark day! ${proj.name} is open to the public — commute & ${proj.civicIssueBoost.toLowerCase()} saw a massive upgrade under ${party.shortName}.`,
+    hashtags: ['#MumbaiVikas', '#MaharashtraBuilds'],
+    sentiment: 'positive',
+  });
+
+  return {
+    nextState: next,
+    summary: `${proj.name} inaugurated (100%)! Operational in 3D Mumbai with statewide public boost.`,
+  };
+}
+
+// ==================================================
+// POACH / BUY WINNING CANDIDATES TO INCREASE SEAT COUNT
+// ==================================================
+
+export interface SwitchableWinnerCandidate {
+  electionType: ElectionType;
+  constituencyId: string;
+  constituencyName: string;
+  district: string;
+  region: MaharashtraRegion;
+  politician: Politician;
+  currentParty: Party;
+  margin: number;
+  baseCostCr: number;
+  costWithPostCr: number;
+}
+
+export function getWinnerPoachCostCr(
+  pol: Politician,
+  fromPartyId: string,
+  promiseCabinetPost: boolean
+): number {
+  const isInd = fromPartyId === 'ind';
+  const raw = isInd
+    ? 4.2 + pol.popularity * 0.03
+    : 7.5 + pol.loyalty * 0.065 + pol.popularity * 0.045;
+  const discounted = promiseCabinetPost ? raw * 0.72 : raw;
+  return Number(Math.max(2.5, Math.min(22, discounted)).toFixed(1));
+}
+
+export function getSwitchableWinningCandidates(
+  state: GameState,
+  electionType: ElectionType
+): SwitchableWinnerCandidate[] {
+  const live = state.liveElection;
+  if (!live || !live.completed || live.electionType !== electionType) return [];
+
+  const list: SwitchableWinnerCandidate[] = [];
+  for (const cState of Object.values(live.constituencies)) {
+    const winPartyId = cState.declaredWinnerPartyId;
+    if (!winPartyId || winPartyId === state.playerPartyId) continue;
+
+    const winnerRec = cState.candidates[0];
+    if (!winnerRec) continue;
+
+    const currentParty = state.parties[winPartyId];
+    const pol = state.politicians[winnerRec.candidateId];
+    if (!currentParty || !pol) continue;
+
+    list.push({
+      electionType,
+      constituencyId: cState.constituencyId,
+      constituencyName: cState.name,
+      district: cState.district,
+      region: cState.region,
+      politician: pol,
+      currentParty,
+      margin: cState.margin,
+      baseCostCr: getWinnerPoachCostCr(pol, winPartyId, false),
+      costWithPostCr: getWinnerPoachCostCr(pol, winPartyId, true),
+    });
+  }
+
+  return list.sort((a, b) => {
+    const aInd = a.currentParty.id === 'ind' ? 0 : 1;
+    const bInd = b.currentParty.id === 'ind' ? 0 : 1;
+    if (aInd !== bInd) return aInd - bInd;
+    return a.baseCostCr - b.baseCostCr;
+  });
+}
+
+export function poachWinningCandidate(
+  state: GameState,
+  electionType: ElectionType,
+  constituencyId: string,
+  promiseCabinetPost: boolean
+): { nextState: GameState; summary: string; error?: string } {
+  const next = structuredClone(state);
+  const live = next.liveElection;
+  if (!live || !live.completed || live.electionType !== electionType) {
+    return {
+      nextState: state,
+      summary: '',
+      error: 'Complete 20-round election counting first before acquiring winning candidates.',
+    };
+  }
+
+  const cState = live.constituencies[constituencyId];
+  const winnerRec = cState?.candidates[0];
+  const fromPartyId = cState?.declaredWinnerPartyId;
+  const playerParty = next.parties[next.playerPartyId];
+
+  if (!cState || !winnerRec || !fromPartyId || !playerParty) {
+    return { nextState: state, summary: '', error: 'Winner record not found.' };
+  }
+  if (fromPartyId === next.playerPartyId) {
+    return { nextState: state, summary: '', error: `${winnerRec.candidateName} is already in your party!` };
+  }
+
+  const pol = next.politicians[winnerRec.candidateId];
+  if (!pol) {
+    return { nextState: state, summary: '', error: 'Politician record missing.' };
+  }
+
+  const costCr = getWinnerPoachCostCr(pol, fromPartyId, promiseCabinetPost);
+  if (playerParty.treasuryCr < costCr) {
+    return {
+      nextState: state,
+      summary: '',
+      error: `Insufficient Party Treasury (needs ₹${costCr} Cr to seal deal with ${pol.fullName}).`,
+    };
+  }
+
+  const oldPartyShort = next.parties[fromPartyId]?.shortName || fromPartyId;
+  playerParty.treasuryCr = Number((playerParty.treasuryCr - costCr).toFixed(1));
+
+  // Switch politician & official winner party
+  pol.partyId = next.playerPartyId;
+  pol.loyalty = promiseCabinetPost ? 74 : 62;
+  pol.relationshipWithPlayer = Math.min(100, Math.max(40, pol.relationshipWithPlayer + 25));
+  pol.status = 'active';
+  pol.bio = `Won ${cState.name} (${oldPartyShort}) and crossed floor to join ${playerParty.shortName}.`;
+
+  winnerRec.partyId = next.playerPartyId;
+  cState.declaredWinnerPartyId = next.playerPartyId;
+  cState.leadingPartyId = next.playerPartyId;
+
+  // Recompute seat tally cleanly
+  if (live.seatTally[fromPartyId]) {
+    live.seatTally[fromPartyId].won = Math.max(0, live.seatTally[fromPartyId].won - 1);
+  }
+  if (!live.seatTally[next.playerPartyId]) {
+    live.seatTally[next.playerPartyId] = { leading: 0, won: 0 };
+  }
+  live.seatTally[next.playerPartyId].won += 1;
+
+  // Keep latest matching ElectionHistoryEntry synchronized
+  const histMatch = next.electionHistory.find((h) => h.electionType === electionType);
+  if (histMatch) {
+    histMatch.seatResults[fromPartyId] = Math.max(0, (histMatch.seatResults[fromPartyId] || 1) - 1);
+    histMatch.seatResults[next.playerPartyId] = (histMatch.seatResults[next.playerPartyId] || 0) + 1;
+  }
+
+  next.tickets[electionType][constituencyId] = pol.id;
+  if (!next.allPartyTickets[electionType][constituencyId]) {
+    next.allPartyTickets[electionType][constituencyId] = {};
+  }
+  next.allPartyTickets[electionType][constituencyId][next.playerPartyId] = pol.id;
+
+  const newTotal = live.seatTally[next.playerPartyId].won;
+  live.lastLeadChangeHeadline = `BREAKING SWITCH: Winning ${
+    electionType === 'bmc' ? 'Corporator' : electionType === 'lok_sabha' ? 'MP' : 'MLA'
+  } ${pol.fullName} (${cState.name}) joins ${playerParty.shortName}! Tally now ${newTotal}.`;
+
+  // Trust cost & public reaction
+  const trustPenalty = fromPartyId === 'ind' ? 0.6 : 1.8;
+  playerParty.publicTrust = Math.max(12, Number((playerParty.publicTrust - trustPenalty).toFixed(1)));
+
+  const rec: PoachedWinnerRecord = {
+    id: `poach_${Date.now()}_${constituencyId}`,
+    day: next.day,
+    electionType,
+    constituencyId,
+    constituencyName: cState.name,
+    politicianId: pol.id,
+    politicianName: pol.fullName,
+    fromPartyId,
+    toPartyId: next.playerPartyId,
+    costCr,
+    promisedCabinetPost: promiseCabinetPost,
+  };
+  next.poachedWinners = [rec, ...(next.poachedWinners || [])];
+
+  next.news.unshift({
+    id: `news_poach_${Date.now()}`,
+    day: next.day,
+    category: 'BREAKING',
+    headline: `Political Switch: Winning ${
+      electionType === 'bmc' ? 'Corporator' : electionType === 'lok_sabha' ? 'MP' : 'MLA'
+    } ${pol.fullName} Joins ${playerParty.shortName}`,
+    summary: `Representing ${cState.name} (${cState.district}), ${pol.fullName} switches from ${oldPartyShort} for ₹${costCr} Cr ${
+      promiseCabinetPost ? 'with a ministerial assurance' : 'mobilization deal'
+    }. ${playerParty.shortName} tally rises to ${newTotal}. (Fictional Simulation)`,
+    isFictionalDisclaimer: true,
+  });
+
+  pushSocialPost(next, {
+    authorName: 'Maharashtra Assembly Desk',
+    handle: '@MHFloorWatch',
+    authorType: 'journalist',
+    content: `Number game heats up! ${pol.fullName} (winner of ${cState.name}) leaves ${oldPartyShort} and joins ${playerParty.shortName}. ${playerParty.shortName} strength climbs to ${newTotal}!`,
+    hashtags: ['#NumberGame', '#MaharashtraPolitics', `#${playerParty.shortName}`],
+    sentiment: 'neutral',
+  });
+
+  // Escalate protest if massive horse-trading (>= 4 poached winners)
+  const poachedInCycle = next.poachedWinners.filter((p) => p.electionType === electionType).length;
+  if (poachedInCycle >= 4 && !next.protest?.active) {
+    next.protest = {
+      active: true,
+      location: electionType === 'bmc' ? 'bmc' : 'vidhan_bhavan',
+      title: `Opposition Protests Floor-Crossing Deals Outside ${
+        electionType === 'bmc' ? 'BMC HQ' : 'Vidhan Bhavan'
+      }`,
+      reason: `Rival parties accuse ${playerParty.shortName} of aggressive poaching after ${poachedInCycle} winning representatives switched sides.`,
+      crowdCount: 16,
+      policeCalled: false,
+      currentOrder: 'none',
+      startedDay: next.day,
+    };
+  }
+
+  return {
+    nextState: next,
+    summary: `${pol.fullName} (${cState.name}) joined ${playerParty.shortName} for ₹${costCr} Cr! Your tally is now ${newTotal} seats.`,
+  };
+}
+
+// ==================================================
+// PARTY CREDIT & LOAN FACILITY
+// ==================================================
+
+export interface LoanPackageConfig {
+  id: LoanPackageId;
+  lenderName: string;
+  principalCr: number;
+  interestRatePct: number;
+  tenureDays: number;
+  minTrust: number;
+  description: string;
+}
+
+export const LOAN_PACKAGES: Record<LoanPackageId, LoanPackageConfig> = {
+  coop_campaign: {
+    id: 'coop_campaign',
+    lenderName: 'Maharashtra Co-op Election Credit',
+    principalCr: 25,
+    interestRatePct: 8,
+    tenureDays: 25,
+    minTrust: 10,
+    description: 'Fast working capital for booth mobilization, rallies, and candidate outreach.',
+  },
+  maharashtra_bond: {
+    id: 'maharashtra_bond',
+    lenderName: 'Mumbai Civic & Development Bond',
+    principalCr: 60,
+    interestRatePct: 10,
+    tenureDays: 30,
+    minTrust: 20,
+    description: 'Medium-scale political & civic credit line for regional drives and infrastructure co-funding.',
+  },
+  mega_credit: {
+    id: 'mega_credit',
+    lenderName: 'Western India Syndicate Line',
+    principalCr: 120,
+    interestRatePct: 12,
+    tenureDays: 35,
+    minTrust: 30,
+    description: 'High-limit strategic credit facility for statewide blitz, mega works, and coalition floor operations.',
+  },
+};
+
+export function getTotalOutstandingDebtCr(state: GameState): number {
+  return Number(
+    (state.loans || [])
+      .filter((l) => l.status === 'active')
+      .reduce((sum, l) => sum + l.remainingCr, 0)
+      .toFixed(1)
+  );
+}
+
+export function processLoanDailyInstallments(next: GameState): void {
+  const party = next.parties[next.playerPartyId];
+  if (!party || !Array.isArray(next.loans)) return;
+
+  for (const loan of next.loans) {
+    if (loan.status !== 'active') continue;
+    const due = Math.min(loan.remainingCr, loan.dailyInstallmentCr);
+    if (party.treasuryCr >= due) {
+      party.treasuryCr = Number((party.treasuryCr - due).toFixed(1));
+      loan.remainingCr = Number(Math.max(0, loan.remainingCr - due).toFixed(1));
+      loan.daysRemaining = Math.max(0, loan.daysRemaining - 1);
+      if (loan.remainingCr <= 0.05) {
+        loan.remainingCr = 0;
+        loan.daysRemaining = 0;
+        loan.status = 'repaid';
+      }
+    } else {
+      // Missed EMI slightly dents party credibility
+      party.publicTrust = Math.max(10, Number((party.publicTrust - 0.4).toFixed(1)));
+    }
+  }
+}
+
+export function takePartyLoan(
+  state: GameState,
+  packageId: LoanPackageId
+): { nextState: GameState; summary: string; error?: string } {
+  const cfg = LOAN_PACKAGES[packageId];
+  if (!cfg) {
+    return { nextState: state, summary: '', error: 'Unknown loan package.' };
+  }
+
+  const next = structuredClone(state);
+  const party = next.parties[next.playerPartyId];
+  if (!party) return { nextState: state, summary: '', error: 'Party not found.' };
+
+  const activeLoans = (next.loans || []).filter((l) => l.status === 'active');
+  if (activeLoans.length >= 4) {
+    return {
+      nextState: state,
+      summary: '',
+      error: 'Maximum 4 active loans allowed simultaneously. Repay an existing loan first.',
+    };
+  }
+
+  const currentDebt = getTotalOutstandingDebtCr(next);
+  if (currentDebt + cfg.principalCr > 280) {
+    return {
+      nextState: state,
+      summary: '',
+      error: `Credit limit exceeded (current debt ₹${currentDebt} Cr / ₹280 Cr max cap).`,
+    };
+  }
+
+  if (party.publicTrust < cfg.minTrust) {
+    return {
+      nextState: state,
+      summary: '',
+      error: `${cfg.lenderName} requires at least ${cfg.minTrust}% Public Trust.`,
+    };
+  }
+
+  const totalRepayableCr = Number((cfg.principalCr * (1 + cfg.interestRatePct / 100)).toFixed(1));
+  const dailyInstallmentCr = Number((totalRepayableCr / cfg.tenureDays).toFixed(2));
+
+  const loan: PartyLoan = {
+    id: `loan_${Date.now()}_${packageId}`,
+    packageId,
+    lenderName: cfg.lenderName,
+    principalCr: cfg.principalCr,
+    interestRatePct: cfg.interestRatePct,
+    totalRepayableCr,
+    remainingCr: totalRepayableCr,
+    dailyInstallmentCr,
+    takenDay: next.day,
+    daysRemaining: cfg.tenureDays,
+    status: 'active',
+  };
+
+  next.loans = [loan, ...(next.loans || [])];
+  party.treasuryCr = Number((party.treasuryCr + cfg.principalCr).toFixed(1));
+
+  next.news.unshift({
+    id: `news_loan_${Date.now()}`,
+    day: next.day,
+    category: 'PARTY',
+    headline: `${party.shortName} Raises ₹${cfg.principalCr} Cr via ${cfg.lenderName}`,
+    summary: `Credit line disbursed to Party Treasury at ${cfg.interestRatePct}% interest over ${cfg.tenureDays} campaign days. (Fictional Simulation)`,
+    isFictionalDisclaimer: true,
+  });
+
+  return {
+    nextState: next,
+    summary: `Approved! +₹${cfg.principalCr} Cr credited to ${party.shortName} Treasury from ${cfg.lenderName}.`,
+  };
+}
+
+export function repayPartyLoan(
+  state: GameState,
+  loanId: string,
+  fullPayoff: boolean
+): { nextState: GameState; summary: string; error?: string } {
+  const next = structuredClone(state);
+  const party = next.parties[next.playerPartyId];
+  const loan = (next.loans || []).find((l) => l.id === loanId);
+
+  if (!party || !loan || loan.status !== 'active') {
+    return { nextState: state, summary: '', error: 'Active loan record not found.' };
+  }
+
+  const payAmount = fullPayoff
+    ? loan.remainingCr
+    : Number(Math.min(loan.remainingCr, Math.max(loan.dailyInstallmentCr * 5, 5)).toFixed(1));
+
+  if (party.treasuryCr < payAmount) {
+    return {
+      nextState: state,
+      summary: '',
+      error: `Insufficient Treasury (requires ₹${payAmount} Cr).`,
+    };
+  }
+
+  party.treasuryCr = Number((party.treasuryCr - payAmount).toFixed(1));
+  loan.remainingCr = Number(Math.max(0, loan.remainingCr - payAmount).toFixed(1));
+
+  if (loan.remainingCr <= 0.05) {
+    loan.remainingCr = 0;
+    loan.daysRemaining = 0;
+    loan.status = 'repaid';
+    party.publicTrust = Math.min(99, Number((party.publicTrust + 1.2).toFixed(1)));
+    return {
+      nextState: next,
+      summary: `Loan from ${loan.lenderName} fully repaid! Public Trust rose +1.2%.`,
+    };
+  }
+
+  loan.daysRemaining = Math.max(1, Math.ceil(loan.remainingCr / Math.max(0.5, loan.dailyInstallmentCr)));
+  return {
+    nextState: next,
+    summary: `Paid ₹${payAmount} Cr toward ${loan.lenderName} (₹${loan.remainingCr} Cr remaining).`,
+  };
+}
+
+// ==================================================
+// INTERNAL PARTY & COALITION VOTING (3 NOMINEES -> SECRET BALLOT)
+// ==================================================
+
+export const INTERNAL_POSITION_META: Record<
+  InternalVotePositionId,
+  {
+    label: string;
+    electionSource: 'vidhan_sabha' | 'bmc' | 'party_internal';
+    requiresMajority: boolean;
+    description: string;
+  }
+> = {
+  chief_minister: {
+    label: 'Chief Minister of Maharashtra',
+    electionSource: 'vidhan_sabha',
+    requiresMajority: true,
+    description: 'Elected MLAs of the majority party or ruling alliance vote among 3 nominated CM candidates.',
+  },
+  deputy_cm: {
+    label: 'Deputy Chief Minister',
+    electionSource: 'vidhan_sabha',
+    requiresMajority: true,
+    description: 'Coalition & party MLAs vote on 3 candidates to appoint or add a Deputy Chief Minister.',
+  },
+  bmc_mayor: {
+    label: 'Mayor of Mumbai (BMC)',
+    electionSource: 'bmc',
+    requiresMajority: true,
+    description: 'Elected BMC Corporators (solo majority or alliance) cast secret ballots across 3 Mayoral nominees.',
+  },
+  bmc_deputy_mayor: {
+    label: 'Deputy Mayor of Mumbai (BMC)',
+    electionSource: 'bmc',
+    requiresMajority: true,
+    description: 'Elected BMC Corporators choose between 3 nominees for Deputy Mayor.',
+  },
+  state_president: {
+    label: 'State Party President',
+    electionSource: 'party_internal',
+    requiresMajority: false,
+    description: 'Party office-bearers & district delegates vote among 3 senior leaders for State President.',
+  },
+  legislative_leader: {
+    label: 'Legislative Party / Floor Leader',
+    electionSource: 'vidhan_sabha',
+    requiresMajority: false,
+    description: 'Party or alliance MLAs elect the Vidhan Bhavan Legislature Group Leader from 3 nominees.',
+  },
+};
+
+export interface InternalVoteContext {
+  positionId: InternalVotePositionId;
+  unlocked: boolean;
+  lockReason?: string;
+  scope: 'solo_majority' | 'coalition_alliance' | 'party_internal';
+  participatingPartyIds: string[];
+  blocSeats: number;
+  majorityMark: number;
+  voters: Politician[];
+  eligibleCandidates: Politician[];
+}
+
+export function getInternalVoteContext(
+  state: GameState,
+  positionId: InternalVotePositionId,
+  customCoalitionPartyIds?: string[]
+): InternalVoteContext {
+  const meta = INTERNAL_POSITION_META[positionId];
+
+  if (meta.electionSource === 'party_internal') {
+    const leaders = Object.values(state.politicians)
+      .filter((p) => p.partyId === state.playerPartyId && p.status === 'active' && p.id !== 'pol_player_president')
+      .sort((a, b) => b.leadership + b.popularity - (a.leadership + a.popularity));
+
+    return {
+      positionId,
+      unlocked: leaders.length >= 3,
+      lockReason: leaders.length < 3 ? 'Need at least 3 active leaders in your party.' : undefined,
+      scope: 'party_internal',
+      participatingPartyIds: [state.playerPartyId],
+      blocSeats: leaders.length,
+      majorityMark: Math.floor(leaders.length / 2) + 1,
+      voters: leaders,
+      eligibleCandidates: leaders,
+    };
+  }
+
+  const eType: ElectionType = meta.electionSource;
+  const tally = getLatestElectionSeatTally(state, eType);
+  const totalSeats = state.constituencies[eType].length;
+  const majorityMark = getMajorityMark(totalSeats);
+  const hasResults = Object.values(tally).some((v) => v > 0);
+
+  let partyIds: string[] = [];
+  if (customCoalitionPartyIds && customCoalitionPartyIds.length > 0) {
+    partyIds = Array.from(new Set(customCoalitionPartyIds));
+  } else if (eType === 'vidhan_sabha' && state.stateGovernment.rulingCoalitionPartyIds.length > 0) {
+    partyIds = Array.from(
+      new Set([...state.stateGovernment.rulingCoalitionPartyIds, ...state.stateGovernment.outsideSupportPartyIds])
+    );
+  } else if (eType === 'bmc' && state.municipalGovernment.rulingPartyIds.length > 0) {
+    partyIds = [...state.municipalGovernment.rulingPartyIds];
+  } else {
+    const set = new Set<string>([state.playerPartyId]);
+    state.alliances
+      .filter((a) => a.active && a.electionType === eType && a.partnerPartyIds.includes(state.playerPartyId))
+      .forEach((a) => a.partnerPartyIds.forEach((p) => set.add(p)));
+    partyIds = Array.from(set);
+  }
+
+  let blocSeats = 0;
+  partyIds.forEach((pid) => {
+    blocSeats += tally[pid] || 0;
+  });
+
+  const scope: InternalVoteContext['scope'] =
+    partyIds.length > 1 ? 'coalition_alliance' : 'solo_majority';
+
+  const votersRaw = partyIds.flatMap((pid) => getElectedPoliticiansForParty(state, eType, pid));
+  const seenVoterIds = new Set<string>();
+  const voters = votersRaw.filter((p) => {
+    if (!p || seenVoterIds.has(p.id)) return false;
+    seenVoterIds.add(p.id);
+    return true;
+  });
+
+  // Sort eligible candidates cleanly by leadership + popularity + cabinet experience
+  const eligibleCandidates = [...voters].sort(
+    (a, b) =>
+      b.leadership + b.popularity + b.cabinetExperience - (a.leadership + a.popularity + a.cabinetExperience)
+  );
+
+  let unlocked = hasResults && eligibleCandidates.length >= 3;
+  let lockReason: string | undefined;
+
+  if (!hasResults) {
+    unlocked = false;
+    lockReason = `Complete ${eType === 'bmc' ? 'BMC Municipal' : 'Vidhan Sabha'} live counting first.`;
+  } else if (meta.requiresMajority && blocSeats < majorityMark) {
+    unlocked = false;
+    lockReason = `Need majority (${blocSeats}/${majorityMark} seats). Add alliance partners or acquire winning candidates to reach majority.`;
+  } else if (eligibleCandidates.length < 3) {
+    unlocked = false;
+    lockReason = `Need at least 3 elected ${eType === 'bmc' ? 'Corporators' : 'MLAs'} in your party or coalition bloc.`;
+  }
+
+  return {
+    positionId,
+    unlocked,
+    lockReason,
+    scope,
+    participatingPartyIds: partyIds,
+    blocSeats,
+    majorityMark,
+    voters,
+    eligibleCandidates,
+  };
+}
+
+export function conductInternalPositionVote(
+  state: GameState,
+  params: {
+    positionId: InternalVotePositionId;
+    candidateIds: string[];
+    coalitionPartyIds?: string[];
+    endorsedPoliticianId?: string;
+  }
+): { nextState: GameState; result: InternalPositionVoteResult | null; error?: string } {
+  const uniqueCandIds = Array.from(new Set(params.candidateIds.filter(Boolean)));
+  if (uniqueCandIds.length !== 3) {
+    return {
+      nextState: state,
+      result: null,
+      error: 'Please select exactly 3 different candidates for the internal secret ballot vote.',
+    };
+  }
+
+  const ctx = getInternalVoteContext(state, params.positionId, params.coalitionPartyIds);
+  if (!ctx.unlocked) {
+    return {
+      nextState: state,
+      result: null,
+      error: ctx.lockReason || 'Internal vote prerequisites are not met yet.',
+    };
+  }
+
+  const next = structuredClone(state);
+  const meta = INTERNAL_POSITION_META[params.positionId];
+  const nominees = uniqueCandIds.map((id) => next.politicians[id]).filter(Boolean);
+  if (nominees.length !== 3) {
+    return { nextState: state, result: null, error: 'One or more nominated politicians could not be found.' };
+  }
+
+  // Tally votes across every voter (actual MLAs/Corporators or scaled electoral college if blocSeats > voters.length)
+  const counts: Record<string, number> = {};
+  const byPartyCounts: Record<string, Record<string, number>> = {};
+  nominees.forEach((n) => {
+    counts[n.id] = 0;
+    byPartyCounts[n.id] = {};
+    ctx.participatingPartyIds.forEach((pid) => {
+      byPartyCounts[n.id][pid] = 0;
+    });
+  });
+
+  // For solo/alliance legislative/BMC votes, ensure vote total aligns with blocSeats if voter objects are smaller
+  const voterPool = ctx.voters.length > 0 ? ctx.voters : nominees;
+  const totalVoters =
+    meta.electionSource === 'party_internal' ? Math.max(voterPool.length, 36) : Math.max(ctx.blocSeats, voterPool.length);
+
+  const tallyMap =
+    meta.electionSource === 'party_internal'
+      ? { [next.playerPartyId]: totalVoters }
+      : getLatestElectionSeatTally(next, meta.electionSource);
+
+  // Build weighted party voter roster matching exact seat shares in coalition
+  const ballotVoters: { voter: Politician; partyId: string; ballotIdx: number }[] = [];
+  if (meta.electionSource === 'party_internal') {
+    for (let i = 0; i < totalVoters; i++) {
+      ballotVoters.push({
+        voter: voterPool[i % voterPool.length],
+        partyId: next.playerPartyId,
+        ballotIdx: i,
+      });
+    }
+  } else {
+    for (const pid of ctx.participatingPartyIds) {
+      const partySeats = Math.max(0, tallyMap[pid] || 0);
+      const partyReps = voterPool.filter((v) => v.partyId === pid);
+      const fallbackPool = partyReps.length > 0 ? partyReps : voterPool;
+      for (let i = 0; i < partySeats; i++) {
+        ballotVoters.push({
+          voter: fallbackPool[i % fallbackPool.length],
+          partyId: pid,
+          ballotIdx: i,
+        });
+      }
+    }
+  }
+
+  const effectiveTotalVoters = Math.max(1, ballotVoters.length);
+
+  for (let b = 0; b < ballotVoters.length; b++) {
+    const { voter, partyId, ballotIdx } = ballotVoters[b];
+    let bestId = nominees[0].id;
+    let bestScore = -Infinity;
+
+    for (let cIdx = 0; cIdx < nominees.length; cIdx++) {
+      const cand = nominees[cIdx];
+      let score =
+        cand.leadership * 0.42 +
+        cand.popularity * 0.32 +
+        cand.experience * 0.24 +
+        cand.cabinetExperience * 0.18 +
+        cand.loyalty * 0.12;
+
+      // Same-party solidarity (vital in Alliance voting!)
+      if (cand.partyId === partyId) {
+        score += 36;
+      }
+
+      // Same district / regional backing
+      if (cand.district === voter.district) {
+        score += 14;
+      }
+
+      // Party President's official preference / endorsement
+      if (params.endorsedPoliticianId === cand.id) {
+        score += partyId === next.playerPartyId ? 20 : 6;
+      }
+
+      // Deterministic pseudo-random preference per ballot & day
+      const noise = (seededRandom(next.day * 7919 + ballotIdx * 101 + cIdx * 37 + b * 17)() - 0.5) * 28;
+      score += noise;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = cand.id;
+      }
+    }
+
+    counts[bestId] += 1;
+    byPartyCounts[bestId][partyId] = (byPartyCounts[bestId][partyId] || 0) + 1;
+  }
+
+  const sortedIds = [...uniqueCandIds].sort((a, b) => counts[b] - counts[a]);
+  const winnerId = sortedIds[0];
+  const winnerPol = next.politicians[winnerId];
+  const winnerParty = next.parties[winnerPol.partyId];
+
+  const nomineeResults: InternalVoteNomineeResult[] = sortedIds.map((id) => {
+    const pol = next.politicians[id];
+    const p = next.parties[pol.partyId];
+    const votes = counts[id];
+    return {
+      politicianId: id,
+      politicianName: pol.fullName,
+      partyId: pol.partyId,
+      partyShortName: p?.shortName || 'IND',
+      votes,
+      votePct: Number(((votes / effectiveTotalVoters) * 100).toFixed(1)),
+      isWinner: id === winnerId,
+      partyBreakdown: ctx.participatingPartyIds.map((pid) => ({
+        partyId: pid,
+        partyShortName: next.parties[pid]?.shortName || pid,
+        votes: byPartyCounts[id][pid] || 0,
+      })),
+    };
+  });
+
+  // Apply winner directly to the targeted position
+  let appliedNext = next;
+  if (params.positionId === 'chief_minister') {
+    const { nextState: govState } = formStateGovernment(next, {
+      rulingCoalitionPartyIds: ctx.participatingPartyIds.filter(
+        (pid) => !next.stateGovernment.outsideSupportPartyIds.includes(pid)
+      ),
+      outsideSupportPartyIds: next.stateGovernment.outsideSupportPartyIds,
+      chiefMinisterId: winnerId,
+      deputyCmIds: next.stateGovernment.deputyCmIds.filter((id) => id !== winnerId),
+    });
+    appliedNext = govState;
+  } else if (params.positionId === 'deputy_cm') {
+    if (!appliedNext.stateGovernment.deputyCmIds.includes(winnerId)) {
+      appliedNext.stateGovernment.deputyCmIds = [...appliedNext.stateGovernment.deputyCmIds, winnerId];
+    }
+  } else if (params.positionId === 'bmc_mayor') {
+    const dyId =
+      appliedNext.municipalGovernment.deputyMayorId ||
+      sortedIds.find((id) => id !== winnerId) ||
+      winnerId;
+    const { nextState: bmcState } = electBMCMayor(appliedNext, {
+      rulingPartyIds: ctx.participatingPartyIds,
+      mayorId: winnerId,
+      deputyMayorId: dyId,
+    });
+    appliedNext = bmcState;
+  } else if (params.positionId === 'bmc_deputy_mayor') {
+    appliedNext.municipalGovernment.deputyMayorId = winnerId;
+  } else if (params.positionId === 'state_president') {
+    for (const pol of Object.values(appliedNext.politicians)) {
+      if (pol.partyId === appliedNext.playerPartyId && pol.position === 'State President' && pol.id !== winnerId) {
+        pol.position = 'Senior Leader';
+      }
+    }
+    if (appliedNext.politicians[winnerId]) {
+      appliedNext.politicians[winnerId].position = 'State President';
+    }
+  }
+
+  // Loyalty & Trust effects from transparent internal democracy
+  const winPolMut = appliedNext.politicians[winnerId];
+  if (winPolMut) {
+    winPolMut.loyalty = Math.min(100, winPolMut.loyalty + 10);
+    winPolMut.relationshipWithPlayer = Math.min(100, winPolMut.relationshipWithPlayer + 14);
+  }
+  for (const loserId of sortedIds.slice(1)) {
+    const lp = appliedNext.politicians[loserId];
+    if (lp && lp.partyId === appliedNext.playerPartyId) {
+      lp.loyalty = Math.max(25, lp.loyalty - 3);
+    }
+  }
+
+  const playerPartyMut = appliedNext.parties[appliedNext.playerPartyId];
+  playerPartyMut.publicTrust = Math.min(99, Number((playerPartyMut.publicTrust + 1.8).toFixed(1)));
+
+  const runnerUp = nomineeResults[1];
+  const summaryText = `${winnerPol.fullName} (${winnerParty?.shortName}) won the ${meta.label} internal ballot with ${counts[winnerId]}/${effectiveTotalVoters} votes (${nomineeResults[0].votePct}%), defeating ${runnerUp.politicianName} (${runnerUp.votes} votes).`;
+
+  const voteRecord: InternalPositionVoteResult = {
+    id: `ivote_${Date.now()}_${params.positionId}`,
+    day: appliedNext.day,
+    positionId: params.positionId,
+    positionLabel: meta.label,
+    scope: ctx.scope,
+    participatingPartyIds: ctx.participatingPartyIds,
+    totalVoters: effectiveTotalVoters,
+    endorsedPoliticianId: params.endorsedPoliticianId,
+    winnerPoliticianId: winnerId,
+    winnerName: winnerPol.fullName,
+    winnerPartyId: winnerPol.partyId,
+    nominees: nomineeResults,
+    summary: summaryText,
+  };
+
+  appliedNext.internalVoteHistory = [voteRecord, ...(appliedNext.internalVoteHistory || [])];
+
+  appliedNext.news.unshift({
+    id: `news_ivote_${Date.now()}`,
+    day: appliedNext.day,
+    category: 'GOVERNMENT',
+    headline: `Internal Ballot Verdict: ${winnerPol.fullName} Elected ${meta.label}`,
+    summary: `${summaryText} Democratic secret ballot among 3 nominees concludes smoothly. (Fictional Simulation)`,
+    isFictionalDisclaimer: true,
+  });
+
+  pushSocialPost(appliedNext, {
+    authorName: 'Maharashtra Political Desk',
+    handle: '@MahaPolWatch',
+    authorType: 'journalist',
+    content: `Secret ballot result for ${meta.label}: ${winnerPol.fullName} (${winnerParty?.shortName}) secures ${counts[winnerId]}/${effectiveTotalVoters} votes over ${runnerUp.politicianName} (${runnerUp.votes})!`,
+    hashtags: ['#InternalDemocracy', '#MaharashtraPolitics'],
+    sentiment: 'positive',
+  });
+
+  return { nextState: appliedNext, result: voteRecord };
+}
+

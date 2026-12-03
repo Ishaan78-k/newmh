@@ -3,7 +3,7 @@ import { AllianceModal } from './components/AllianceModal';
 import { CandidateCampaignModal } from './components/CandidateCampaignModal';
 import { ForcedResignationModal } from './components/ForcedResignationModal';
 import { ActivePanelId, GameHUD } from './components/GameHUD';
-import { GovernmentCabinetModal } from './components/GovernmentCabinetModal';
+import { GovernmentCabinetModal, GovModalMode } from './components/GovernmentCabinetModal';
 import { LeaderVisitModal } from './components/LeaderVisitModal';
 import { LiveCountingBroadcast } from './components/LiveCountingBroadcast';
 import { ManifestoNewsHistoryModal } from './components/ManifestoNewsHistoryModal';
@@ -14,6 +14,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { soundEngine } from './engine/audio';
 import {
   acceptForcedResignationAndAppointCaretaker,
+  callMilitaryProtection,
   callPoliceForProtest,
   clearResolvedProtest,
   createInitialGameState,
@@ -82,7 +83,7 @@ function AppContent() {
   const [saveSlots, setSaveSlots] = useState<SaveSlotMetadata[]>([]);
   const [activePanel, setActivePanel] = useState<ActivePanelId>(null);
   const [commsTab, setCommsTab] = useState<'messages' | 'social'>('messages');
-  const [govInitialMode, setGovInitialMode] = useState<'state' | 'bmc'>('state');
+  const [govInitialMode, setGovInitialMode] = useState<GovModalMode>('state');
   const [nearestTarget, setNearestTarget] = useState<InteractiveTargetInfo | null>(null);
   const [muted, setMuted] = useState(false);
   const [inVehicle, setInVehicle] = useState(false);
@@ -278,6 +279,11 @@ function AppContent() {
     worldRef.current?.syncProtestState(gameState?.protest ?? null);
   }, [gameState?.protest]);
 
+  // Sync 3D Infrastructure Projects (Metro, Coastal Road, Sea Link, Hospital, Solar Grid, IT Hub)
+  useEffect(() => {
+    worldRef.current?.syncInfrastructureProjects(gameState?.infrastructureProjects);
+  }, [gameState?.infrastructureProjects]);
+
   // Global Esc shortcut for closing panels / toggling pause
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -384,6 +390,15 @@ function AppContent() {
   };
 
   const handleToggleVehicle = () => {
+    if (
+      inVehicle &&
+      gameStateRef.current?.protest?.active &&
+      gameStateRef.current.protest.surroundCar
+    ) {
+      soundEngine.playClick();
+      showToast('100 protesters are blocking your car! Stay seated inside and Call Military or command Police.');
+      return;
+    }
     soundEngine.playClick();
     const wasInVehicle = inVehicle;
     worldRef.current?.toggleVehicleMode();
@@ -403,9 +418,13 @@ function AppContent() {
   };
 
   const handleFocusProtest = useCallback(
-    (location: ProtestLocationId) => {
+    (location: ProtestLocationId, surroundCar?: boolean) => {
       soundEngine.playClick();
-      worldRef.current?.focusOnProtest(location);
+      if (surroundCar || gameStateRef.current?.protest?.surroundCar) {
+        worldRef.current?.focusOnCarProtest();
+      } else {
+        worldRef.current?.focusOnProtest(location);
+      }
       setGameState((prev) => (prev ? { ...prev, worldZone: 'mumbai_city' } : prev));
     },
     []
@@ -416,14 +435,35 @@ function AppContent() {
     const loc = gameStateRef.current.protest.location;
     soundEngine.playWhistle();
     if (gameStateRef.current.worldZone !== 'mumbai_city') {
-      worldRef.current?.focusOnProtest(loc);
+      if (gameStateRef.current.protest.surroundCar) {
+        worldRef.current?.focusOnCarProtest();
+      } else {
+        worldRef.current?.focusOnProtest(loc);
+      }
     }
     updateGameState(
       (prev) => ({
         ...callPoliceForProtest(prev),
         worldZone: 'mumbai_city',
       }),
-      'Mumbai Police Riot Squad deployed outside! Issue your command.'
+      'Mumbai Police Riot Squad deployed! Issue your command.'
+    );
+  }, [updateGameState]);
+
+  const handleCallMilitary = useCallback(() => {
+    if (!gameStateRef.current?.protest) return;
+    soundEngine.playWhistle();
+    if (gameStateRef.current.protest.surroundCar) {
+      worldRef.current?.focusOnCarProtest();
+    } else {
+      worldRef.current?.focusOnProtest(gameStateRef.current.protest.location);
+    }
+    updateGameState(
+      (prev) => ({
+        ...callMilitaryProtection(prev),
+        worldZone: 'mumbai_city',
+      }),
+      'Military Convoy & Soldiers deployed! Escorting the 100 protesters clear safely while you stay inside the car.'
     );
   }, [updateGameState]);
 
@@ -431,19 +471,24 @@ function AppContent() {
     (order: 'cordon' | 'dialogue' | 'lathi_charge') => {
       if (!gameStateRef.current?.protest) return;
       const loc = gameStateRef.current.protest.location;
+      const isCarSurround = Boolean(gameStateRef.current.protest.surroundCar);
       soundEngine.playWhistle();
       if (order === 'lathi_charge') {
         window.setTimeout(() => soundEngine.playImpactThud(), 320);
         window.setTimeout(() => soundEngine.playImpactThud(), 920);
         window.setTimeout(() => soundEngine.playImpactThud(), 1650);
       }
-      worldRef.current?.focusOnProtest(loc);
+      if (isCarSurround) {
+        worldRef.current?.focusOnCarProtest();
+      } else {
+        worldRef.current?.focusOnProtest(loc);
+      }
       const toastText =
         order === 'lathi_charge'
-          ? 'Police executing Lathi Charge! -11% Trust & -7.5 Next-Election Swing Penalty!'
+          ? 'Police executing Lathi Charge on your order! -11% Trust & -7.5 Next-Election Swing Penalty!'
           : order === 'dialogue'
           ? 'Peaceful talks accepted! Protesters dispersing (+4% Trust, +2.5 Next-Election Boost).'
-          : 'Police forming non-violent barricade line.';
+          : 'Police forming non-violent lathi barricade line without hitting anyone.';
       updateGameState(
         (prev) => ({
           ...issuePoliceOrder(prev, order),
@@ -465,37 +510,37 @@ function AppContent() {
     }> = [
       {
         loc: 'vidhan_bhavan',
-        title: 'State Transport & Fuel Surcharge Hike',
+        title: 'State Transport & Fuel Tax Hike',
         gainCr: 18,
-        reason: 'Commuters and citizen groups gather outside Vidhan Bhavan opposing the steep surcharge.',
+        reason: '100 commuters and citizen protesters swarm around your VIP SUV opposing the tax & fuel surcharge.',
       },
       {
         loc: 'bmc',
-        title: 'Mumbai Property & Water Tariff Revision',
+        title: 'Mumbai Property & Water Tariff Hike',
         gainCr: 15,
-        reason: 'Resident associations march outside BMC Headquarters demanding rollback.',
+        reason: '100 residents and shopkeepers surround your VIP SUV demanding immediate tax rollback.',
       },
       {
         loc: 'mantralaya',
-        title: 'Emergency Industrial Zoning Clearance',
+        title: 'State GST & Toll Price Increase',
         gainCr: 22,
-        reason: 'Local residents stage noisy sit-in outside Mantralaya Secretariat.',
+        reason: '100 citizens block your VIP SUV on the boulevard demanding tax relief.',
       },
       {
         loc: 'party_hq',
-        title: 'Unilateral Candidate & Ward Fee Mandate',
+        title: 'Utility & Electricity Duty Hike',
         gainCr: 12,
-        reason: 'Disgruntled local workers assemble outside Party Headquarters.',
+        reason: '100 local citizens gather tightly around your VIP SUV protesting rising utility rates.',
       },
     ];
     const picked = scenarios[(gameStateRef.current?.day || 0) % scenarios.length];
-    worldRef.current?.focusOnProtest(picked.loc);
+    worldRef.current?.focusOnCarProtest();
     updateGameState(
       (prev) => ({
         ...enactControversialExecutiveOrder(prev, picked.loc, picked.title, picked.gainCr, picked.reason),
         worldZone: 'mumbai_city',
       }),
-      `Passed "${picked.title}" (+₹${picked.gainCr} Cr) — Angry protesters outside! Call Police to respond.`
+      `Passed "${picked.title}" (+₹${picked.gainCr} Cr)! 100 protesters surrounded your car — police stepped out to protect you!`
     );
   }, [updateGameState]);
 
@@ -592,7 +637,7 @@ function AppContent() {
   return (
     <div className="relative w-full h-full bg-slate-950 overflow-hidden select-none">
       {/* Isolated 3D WebGL Viewport Container */}
-      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
+      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full touch-none" />
 
       {webglError && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-rose-950 border border-rose-600 text-rose-100 px-4 py-2 rounded-lg text-xs">
@@ -631,6 +676,11 @@ function AppContent() {
               }
               setActivePanel(panel);
             }}
+            onOpenGovMode={(nextMode) => {
+              soundEngine.playClick();
+              setGovInitialMode(nextMode);
+              setActivePanel('government');
+            }}
             onToggleMute={handleToggleMute}
             onQuickSave={handleQuickSave}
             onToggleWorldZone={handleToggleWorldZone}
@@ -639,6 +689,7 @@ function AppContent() {
             onTeleportLandmark={handleTeleportLandmark}
             onInteractTarget={handleInteractionTrigger}
             onCallPolice={handleCallPolice}
+            onCallMilitary={handleCallMilitary}
             onPoliceOrder={handlePoliceOrder}
             onFocusProtest={handleFocusProtest}
             onTriggerControversialOrder={handleTriggerControversialOrder}
@@ -678,6 +729,14 @@ function AppContent() {
               onUpdateState={updateGameState}
               onProceedToGovernance={() => {
                 setGovInitialMode(gameState.liveElection?.electionType === 'bmc' ? 'bmc' : 'state');
+                setActivePanel('government');
+              }}
+              onProceedToPoach={() => {
+                setGovInitialMode('poach');
+                setActivePanel('government');
+              }}
+              onProceedToInternalVote={() => {
+                setGovInitialMode('voting');
                 setActivePanel('government');
               }}
               onClose={() => setActivePanel(null)}

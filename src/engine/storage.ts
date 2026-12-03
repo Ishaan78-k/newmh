@@ -1,3 +1,4 @@
+import { createDefaultInfrastructureProjects } from './simulation';
 import { GameState, SaveSlotMetadata } from '../types/game';
 
 const DB_NAME = 'maharashtra_rajniti_3d_db';
@@ -107,6 +108,13 @@ function hydrateGameState(raw: GameState): GameState {
     criminalHistory: Array.isArray(raw.criminalHistory) ? raw.criminalHistory : [],
     partySplits: Array.isArray(raw.partySplits) ? raw.partySplits : [],
     visitingLeader: raw.visitingLeader ?? null,
+    infrastructureProjects:
+      Array.isArray(raw.infrastructureProjects) && raw.infrastructureProjects.length > 0
+        ? raw.infrastructureProjects
+        : createDefaultInfrastructureProjects(),
+    poachedWinners: Array.isArray(raw.poachedWinners) ? raw.poachedWinners : [],
+    loans: Array.isArray(raw.loans) ? raw.loans : [],
+    internalVoteHistory: Array.isArray(raw.internalVoteHistory) ? raw.internalVoteHistory : [],
   };
 }
 

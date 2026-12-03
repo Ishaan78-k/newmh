@@ -1,7 +1,9 @@
 import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Banknote,
   Building,
+  Building2,
   Car,
   ChevronDown,
   ChevronUp,
@@ -25,7 +27,9 @@ import {
   Shield,
   ShieldAlert,
   TrendingUp,
+  UserPlus,
   Users,
+  Vote,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -58,6 +62,7 @@ interface GameHUDProps {
   onTouchMove: (x: number, y: number, sprint?: boolean) => void;
   onEnterBungalow: () => void;
   onOpenPanel: (panel: ActivePanelId, commsTab?: 'messages' | 'social') => void;
+  onOpenGovMode: (mode: 'state' | 'bmc' | 'voting' | 'infra' | 'poach' | 'loans') => void;
   onToggleMute: () => void;
   onQuickSave: () => void;
   onToggleWorldZone: () => void;
@@ -66,8 +71,9 @@ interface GameHUDProps {
   onTeleportLandmark: (zoneId: string) => void;
   onInteractTarget: (target: InteractiveTargetInfo) => void;
   onCallPolice: () => void;
+  onCallMilitary: () => void;
   onPoliceOrder: (order: 'cordon' | 'dialogue' | 'lathi_charge') => void;
-  onFocusProtest: (location: ProtestLocationId) => void;
+  onFocusProtest: (location: ProtestLocationId, surroundCar?: boolean) => void;
   onTriggerControversialOrder: () => void;
   onTriggerFight: () => void;
   onSubmitResignation: () => void;
@@ -94,6 +100,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTouchMove,
   onEnterBungalow,
   onOpenPanel,
+  onOpenGovMode,
   onToggleMute,
   onQuickSave,
   onToggleWorldZone,
@@ -102,6 +109,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTeleportLandmark,
   onInteractTarget,
   onCallPolice,
+  onCallMilitary,
   onPoliceOrder,
   onFocusProtest,
   onTriggerControversialOrder,
@@ -234,29 +242,41 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
-          {/* LIVE PROTEST & POLICE COMMAND BAR (Compact top-left card leaving 3D fight unobstructed) */}
+          {/* LIVE PROTEST & POLICE / MILITARY COMMAND BAR */}
           {activeProtest && !activePanel && (
-            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-rose-500/70 rounded-xl p-3.5 shadow-2xl space-y-2.5">
+            <div className="pointer-events-auto w-[min(26rem,92vw)] bg-slate-950/94 border border-rose-500/70 rounded-xl p-3.5 shadow-2xl space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2 min-w-0">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <div className="text-[11px] font-bold uppercase tracking-wide text-rose-300">
-                      Protest Outside {PROTEST_LOC_NAMES[activeProtest.location]}
+                      {activeProtest.surroundCar
+                        ? `${activeProtest.crowdCount} Protesters Block Your VIP Car`
+                        : `Protest Outside ${PROTEST_LOC_NAMES[activeProtest.location]}`}
                     </div>
                     <div className="text-xs font-bold text-white leading-snug">{activeProtest.title}</div>
                     <p className="text-[11px] text-slate-300 leading-snug mt-0.5 line-clamp-2">{activeProtest.reason}</p>
                   </div>
                 </div>
                 <button
-                  onClick={() => onFocusProtest(activeProtest.location)}
+                  onClick={() => onFocusProtest(activeProtest.location, activeProtest.surroundCar)}
                   className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-amber-300 flex items-center gap-1 shrink-0 cursor-pointer"
-                  title="Move outside to witness and command police on site"
+                  title={
+                    activeProtest.surroundCar
+                      ? 'Center camera on your VIP car surrounded by 100 protesters'
+                      : 'Move outside to witness and command police on site'
+                  }
                 >
                   <Eye className="w-3.5 h-3.5" />
-                  Go Outside
+                  {activeProtest.surroundCar ? 'Focus Car' : 'Go Outside'}
                 </button>
               </div>
+
+              {activeProtest.surroundCar && !activeProtest.againstPlayer && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-sky-500/40 text-[11px] text-sky-200 leading-snug">
+                  Seated safely in SUV (cannot hit protesters). All car police stepped out around your car using lathis to block them without hitting anyone.
+                </div>
+              )}
 
               {activeProtest.againstPlayer ? (
                 <div className="space-y-2">
@@ -288,13 +308,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow"
                 >
                   <ShieldAlert className="w-4 h-4" />
-                  Call Mumbai Police Squad (10 Officers with Lathis)
+                  Call Mumbai Police Squad (Hold Defensive Ring)
                 </button>
+              ) : activeProtest.currentOrder === 'military_protection' ? (
+                <div className="p-2 rounded-lg bg-emerald-950/85 border border-emerald-500/60 text-[11px] text-emerald-100 font-medium flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Military Armored Convoy &amp; Soldiers deployed — escorting {activeProtest.crowdCount} protesters clear safely while you stay in the car!
+                  </span>
+                </div>
               ) : activeProtest.currentOrder === 'lathi_charge' ? (
                 <div className="p-2 rounded-lg bg-rose-950/80 border border-rose-500/50 text-[11px] text-rose-100 font-medium flex items-center gap-2">
                   <Gavel className="w-4 h-4 text-rose-400 shrink-0" />
                   <span>
-                    Police Lathi Charge in progress — Officers swinging sticks &amp; scattering crowd (-11% Trust, -7.5 Next-Election Swing).
+                    Police Lathi Charge ordered — Officers swinging sticks &amp; scattering crowd (-11% Trust, -7.5 Next-Election Swing).
                   </span>
                 </div>
               ) : activeProtest.currentOrder === 'dialogue' ? (
@@ -305,19 +332,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               ) : (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold text-sky-300">
-                    Police Squad Deployed — Issue Your Command:
+                    {activeProtest.surroundCar
+                      ? 'Police Holding Lathi Ring (Not Hitting) — Issue Your Order:'
+                      : 'Police Squad Deployed — Issue Your Command:'}
                   </div>
                   <div className="grid grid-cols-1 gap-1.5">
                     <button
-                      onClick={() => onPoliceOrder('cordon')}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-100 flex items-center justify-between cursor-pointer"
+                      onClick={onCallMilitary}
+                      className="w-full text-left px-2.5 py-2 rounded-lg bg-lime-950/80 hover:bg-lime-900/80 border border-lime-500/60 text-xs text-lime-100 flex items-center justify-between cursor-pointer"
                     >
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <Shield className="w-3.5 h-3.5 text-sky-400" />
-                        Hold Barricade Line (No Force)
+                      <span className="font-bold flex items-center gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 text-lime-400" />
+                        Call Military Protection (Safe Escort)
                       </span>
-                      <span className="text-[10px] text-slate-400">-0.8% Trust</span>
+                      <span className="text-[10px] text-lime-300 font-semibold">Stay in Car</span>
                     </button>
+                    {!activeProtest.surroundCar && (
+                      <button
+                        onClick={() => onPoliceOrder('cordon')}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-100 flex items-center justify-between cursor-pointer"
+                      >
+                        <span className="font-semibold flex items-center gap-1.5">
+                          <Shield className="w-3.5 h-3.5 text-sky-400" />
+                          Hold Lathi Barricade (No Hit)
+                        </span>
+                        <span className="text-[10px] text-slate-400">-0.8% Trust</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => onPoliceOrder('dialogue')}
                       className="w-full text-left px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-600/50 text-xs text-emerald-100 flex items-center justify-between cursor-pointer"
@@ -334,7 +375,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     >
                       <span className="font-bold flex items-center gap-1.5">
                         <Gavel className="w-3.5 h-3.5 text-amber-200" />
-                        Order Lathi Charge (Beat with Sticks)
+                        Order Police Lathi Charge (Hit Crowd)
                       </span>
                       <span className="text-[10px] text-amber-200 font-bold">-7.5 Next Poll!</span>
                     </button>
@@ -530,8 +571,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {inVehicle && !activePanel && (
           <div className="pointer-events-none bg-slate-950/90 border border-sky-500/50 rounded-lg px-3 sm:px-4 py-1.5 text-[11px] sm:text-xs text-sky-100 shadow-lg flex flex-wrap items-center justify-center gap-2 sm:gap-3">
-            <span className="font-semibold text-sky-300">VIP SUV Driving (4 Police Guards inside)</span>
-            <span className="hidden sm:inline text-slate-300">W/S Drive · A/D Steer · Shift Boost · F Exit Car</span>
+            {activeProtest?.surroundCar ? (
+              <>
+                <span className="font-semibold text-rose-300">
+                  VIP Car Surrounded by {activeProtest.crowdCount} Protesters — Speed Locked (Cannot Hit Crowd)
+                </span>
+                <span className="hidden sm:inline text-slate-300">
+                  Car police guarding outside · Stay seated &amp; Call Military or Order Police
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="font-semibold text-sky-300">VIP SUV Driving (4 Police Guards inside)</span>
+                <span className="hidden sm:inline text-slate-300">W/S Drive · A/D Steer · Shift Boost · F Exit Car</span>
+              </>
+            )}
           </div>
         )}
 
@@ -705,10 +759,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               onClick={onTriggerControversialOrder}
               className="px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium text-rose-300 hover:bg-rose-950/60 border border-rose-800/40 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-              title="Pass an unpopular tough order (+₹18 Cr funds, drops trust & sparks protests outside!)"
+              title="Increase tax or price surcharge (+₹18 Cr funds, triggers 100 protesters surrounding your VIP car!)"
             >
               <Flame className="w-3.5 h-3.5 text-rose-400" />
-              Tough Policy
+              Tax &amp; Price Hike
             </button>
 
             {!inVehicle && state.worldZone === 'mumbai_city' && (
@@ -771,6 +825,48 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {state.activeElectionType === 'bmc' ? <Landmark className="w-3.5 h-3.5" /> : <Crown className="w-3.5 h-3.5" />}
               CM, Cabinet & BMC
             </button>
+
+            <button
+              onClick={() => onOpenGovMode('voting')}
+              className="px-3 py-2 rounded-lg text-xs font-medium text-violet-300 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              title="Nominate 3 Candidates & Hold Secret Ballot Vote for CM, Mayor, DyCM & State President"
+            >
+              <Vote className="w-3.5 h-3.5 text-violet-400" />
+              Internal Vote
+            </button>
+
+            <button
+              onClick={() => onOpenGovMode('loans')}
+              className="px-3 py-2 rounded-lg text-xs font-medium text-emerald-300 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              title="Borrow Party Credit / Bank Loans & Manage Repayments"
+            >
+              <Banknote className="w-3.5 h-3.5 text-emerald-400" />
+              Loans
+              {(state.loans || []).filter((l) => l.status === 'active').length > 0
+                ? ` (${(state.loans || []).filter((l) => l.status === 'active').length})`
+                : ''}
+            </button>
+
+            <button
+              onClick={() => onOpenGovMode('infra')}
+              className="px-3 py-2 rounded-lg text-xs font-medium text-emerald-300 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              title="Build Real 3D Mumbai Infrastructure (Metro, Coastal Road, Sea Link, Hospital, Solar Grid, IT Hub)"
+            >
+              <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+              Infra ({(state.infrastructureProjects || []).filter((p) => p.status === 'completed').length}/
+              {(state.infrastructureProjects || []).length || 6})
+            </button>
+
+            {state.liveElection?.completed && (
+              <button
+                onClick={() => onOpenGovMode('poach')}
+                className="px-3 py-2 rounded-lg text-xs font-semibold text-sky-300 bg-sky-950/60 border border-sky-500/40 hover:bg-sky-900/70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                title="Negotiate with winning candidates to join your party and increase seat count"
+              >
+                <UserPlus className="w-3.5 h-3.5 text-sky-400" />
+                Buy Winners (+Seats)
+              </button>
+            )}
 
             <button
               onClick={() => onOpenPanel('manifesto')}

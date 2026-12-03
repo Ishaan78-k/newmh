@@ -373,7 +373,7 @@ export interface InteractiveTargetInfo {
 }
 
 export type ProtestLocationId = 'vidhan_bhavan' | 'mantralaya' | 'bmc' | 'party_hq';
-export type PoliceOrderType = 'none' | 'cordon' | 'dialogue' | 'lathi_charge';
+export type PoliceOrderType = 'none' | 'cordon' | 'dialogue' | 'lathi_charge' | 'military_protection';
 
 export interface ActiveProtestState {
   active: boolean;
@@ -385,6 +385,8 @@ export interface ActiveProtestState {
   currentOrder: PoliceOrderType;
   startedDay: number;
   againstPlayer?: boolean;
+  surroundCar?: boolean;
+  militaryCalled?: boolean;
 }
 
 export type CriminalOffenseType = 'car_accident' | 'street_assault' | 'excessive_force';
@@ -406,7 +408,7 @@ export interface PublicOrderRecord {
   id: string;
   day: number;
   title: string;
-  decision: 'lathi_charge' | 'cordon' | 'dialogue';
+  decision: 'lathi_charge' | 'cordon' | 'dialogue' | 'military_protection';
   nextElectionImpact: number;
   trustDelta: number;
   summary: string;
@@ -475,6 +477,105 @@ export interface VisitingLeaderState {
   topic: string;
 }
 
+export type InfrastructureProjectId =
+  | 'metro_corridor'
+  | 'coastal_road'
+  | 'sea_link'
+  | 'civic_hospital'
+  | 'water_solar_grid'
+  | 'it_industrial_hub';
+
+export type InfrastructureProjectStatus = 'planned' | 'under_construction' | 'completed';
+
+export interface InfrastructureProject {
+  id: InfrastructureProjectId;
+  name: string;
+  category:
+    | 'Transit & Rail'
+    | 'Expressways & Bridges'
+    | 'Healthcare & Civic'
+    | 'Water & Clean Energy'
+    | 'Industry & Jobs';
+  districtFocus: string;
+  regionFocus: MaharashtraRegion;
+  stateCostCr: number;
+  partyCoFundCr: number;
+  civicIssueBoost: CivicIssue;
+  issueBoostAmount: number;
+  regionalSwingBoost: number;
+  trustBoost: number;
+  status: InfrastructureProjectStatus;
+  progressPct: number;
+  startedDay?: number;
+  completedDay?: number;
+  description: string;
+}
+
+export interface PoachedWinnerRecord {
+  id: string;
+  day: number;
+  electionType: ElectionType;
+  constituencyId: string;
+  constituencyName: string;
+  politicianId: string;
+  politicianName: string;
+  fromPartyId: string;
+  toPartyId: string;
+  costCr: number;
+  promisedCabinetPost: boolean;
+}
+
+export type LoanPackageId = 'coop_campaign' | 'maharashtra_bond' | 'mega_credit';
+
+export interface PartyLoan {
+  id: string;
+  packageId: LoanPackageId;
+  lenderName: string;
+  principalCr: number;
+  interestRatePct: number;
+  totalRepayableCr: number;
+  remainingCr: number;
+  dailyInstallmentCr: number;
+  takenDay: number;
+  daysRemaining: number;
+  status: 'active' | 'repaid';
+}
+
+export type InternalVotePositionId =
+  | 'chief_minister'
+  | 'deputy_cm'
+  | 'bmc_mayor'
+  | 'bmc_deputy_mayor'
+  | 'state_president'
+  | 'legislative_leader';
+
+export interface InternalVoteNomineeResult {
+  politicianId: string;
+  politicianName: string;
+  partyId: string;
+  partyShortName: string;
+  votes: number;
+  votePct: number;
+  isWinner: boolean;
+  partyBreakdown: { partyId: string; partyShortName: string; votes: number }[];
+}
+
+export interface InternalPositionVoteResult {
+  id: string;
+  day: number;
+  positionId: InternalVotePositionId;
+  positionLabel: string;
+  scope: 'solo_majority' | 'coalition_alliance' | 'party_internal';
+  participatingPartyIds: string[];
+  totalVoters: number;
+  endorsedPoliticianId?: string;
+  winnerPoliticianId: string;
+  winnerName: string;
+  winnerPartyId: string;
+  nominees: InternalVoteNomineeResult[];
+  summary: string;
+}
+
 export interface GameState {
   started: boolean;
   cycleYear: number;
@@ -521,6 +622,10 @@ export interface GameState {
   criminalHistory: CriminalCaseState[];
   partySplits: PartySplitRecord[];
   visitingLeader: VisitingLeaderState | null;
+  infrastructureProjects: InfrastructureProject[];
+  poachedWinners: PoachedWinnerRecord[];
+  loans: PartyLoan[];
+  internalVoteHistory: InternalPositionVoteResult[];
   worldZone: WorldZone;
 }
 
