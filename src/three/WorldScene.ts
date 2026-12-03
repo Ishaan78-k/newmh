@@ -8,7 +8,14 @@ import {
   InfraNodePair,
   InteractiveZonePoint,
 } from './buildings';
-import { animateHumanRig, createHumanCharacter, HumanActionMode, HumanRig } from './characters';
+import {
+  animateHumanRig,
+  CharacterMaterialCache,
+  createCharacterMaterialCache,
+  createHumanCharacter,
+  HumanActionMode,
+  HumanRig,
+} from './characters';
 import {
   createAsphaltTexture,
   createContactShadowTexture,
@@ -235,6 +242,9 @@ export class MumbaiWorldEngine {
   private playerStrikeTimer = 0;
   private criminalHitCooldown = 0;
 
+  // Shared material cache across characters so 100+ protesters & soldiers compile instantly on mobile GPUs
+  private charMatCache: CharacterMaterialCache = createCharacterMaterialCache();
+
   // Normal Mumbai Pedestrians (Men, Women, and Children)
   private pedestrians: CivilianPedestrianActor[] = [];
 
@@ -311,10 +321,16 @@ export class MumbaiWorldEngine {
       return;
     }
 
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      (Boolean(window.matchMedia?.('(pointer: coarse)').matches) || 'ontouchstart' in window);
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isCoarsePointer ? 1.5 : 2)
+    );
     this.renderer.setSize(this.container.clientWidth || window.innerWidth, this.container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -327,7 +343,15 @@ export class MumbaiWorldEngine {
     canvas.style.touchAction = 'none';
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
-      this.callbacks.onWebGLContextError('3D graphics context paused. Restore tab or reload.');
+      this.callbacks.onWebGLContextError('3D graphics context paused. Restoring display...');
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.callbacks.onWebGLContextError('');
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Ignore recompile errors on restore
+      }
     });
 
     this.container.appendChild(canvas);
@@ -473,7 +497,22 @@ export class MumbaiWorldEngine {
     }
 
     if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+      // Temporarily show one representative of each hidden riot/military actor so Three.js pre-compiles shaders upfront
+      const sampleProtester = this.protesters[0]?.rig.group;
+      const sampleRiot = this.riotPolice[0]?.rig.group;
+      const sampleSoldier = this.militarySoldiers[0]?.rig.group;
+      const sampleMilVeh = this.militaryVehicles[0]?.rig.group;
+      const hiddenSamples = [sampleProtester, sampleRiot, sampleSoldier, sampleMilVeh].filter(Boolean) as THREE.Group[];
+      hiddenSamples.forEach((g) => {
+        g.visible = true;
+      });
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } finally {
+        hiddenSamples.forEach((g) => {
+          g.visible = false;
+        });
+      }
     }
 
     this.bindEvents();
@@ -591,7 +630,8 @@ export class MumbaiWorldEngine {
         scarfColor: bandPalette[i % bandPalette.length],
         hasPlacard: i % 3 === 0 || i < 8,
         scale: 1.05 + (i % 3) * 0.03,
-        disableCastShadow: i >= 16,
+        disableCastShadow: i >= 8,
+        materialCache: this.charMatCache,
         shadowTexture: shadowTex,
       });
       rig.group.visible = false;
@@ -630,6 +670,8 @@ export class MumbaiWorldEngine {
         hasHeldLathi: true,
         uniformTexture: uniformTex,
         scale: 1.15,
+        disableCastShadow: i >= 4,
+        materialCache: this.charMatCache,
         shadowTexture: shadowTex,
       });
       rig.group.visible = false;
@@ -672,6 +714,8 @@ export class MumbaiWorldEngine {
         trouserColor: '#3A4A30',
         skinColor: s % 2 === 0 ? '#B87A4B' : '#C68B59',
         scale: 1.16,
+        disableCastShadow: true,
+        materialCache: this.charMatCache,
         shadowTexture: shadowTex,
       });
       rig.group.visible = false;
@@ -1277,20 +1321,24 @@ export class MumbaiWorldEngine {
 
     const militaryActive = Boolean(protest.militaryCalled || protest.currentOrder === 'military_protection');
     if (militaryActive && (!prevMilitary || !wasActive || prevOrder !== 'military_protection')) {
-      // Spawn 2 Armored Military Protection Vehicles approaching from outer perimeter flanks
-      const sideAngles = [this.vipYaw + 0.35, this.vipYaw - 0.35 + Math.PI];
+      // Spawn 2 Armored Military Protection Vehicles on clear boulevard flanks around the protest
+      const sideAngles = surroundCar
+        ? [this.vipYaw + 0.35, this.vipYaw - 0.35 + Math.PI]
+        : [Math.PI * 0.5, -Math.PI * 0.5];
       this.militaryVehicles.forEach((mv, vIdx) => {
         const ang = sideAngles[vIdx % sideAngles.length];
-        mv.startPos.set(
-          this.protestCenter.x + Math.sin(ang) * 26,
-          0,
-          this.protestCenter.z + Math.cos(ang) * 26
+        const rawStart = this.resolveCollisions(
+          this.protestCenter.x + Math.sin(ang) * 24,
+          this.protestCenter.z + Math.cos(ang) * 24,
+          2.1
         );
-        mv.targetPos.set(
-          this.protestCenter.x + Math.sin(ang) * 14.2,
-          0,
-          this.protestCenter.z + Math.cos(ang) * 14.2
+        const rawTarget = this.resolveCollisions(
+          this.protestCenter.x + Math.sin(ang) * 13.5,
+          this.protestCenter.z + Math.cos(ang) * 13.5,
+          2.1
         );
+        mv.startPos.set(rawStart.x, 0, rawStart.z);
+        mv.targetPos.set(rawTarget.x, 0, rawTarget.z);
         mv.position.copy(mv.startPos);
         mv.yaw = Math.atan2(mv.targetPos.x - mv.startPos.x, mv.targetPos.z - mv.startPos.z);
         mv.rig.group.position.copy(mv.position);
@@ -1299,7 +1347,12 @@ export class MumbaiWorldEngine {
       });
 
       this.militarySoldiers.forEach((ms) => {
-        ms.position.copy(this.protestCenter).add(ms.startOffset);
+        const safeSoldier = this.resolveCollisions(
+          this.protestCenter.x + ms.startOffset.x,
+          this.protestCenter.z + ms.startOffset.z,
+          0.55
+        );
+        ms.position.set(safeSoldier.x, 0, safeSoldier.z);
         ms.yaw = Math.atan2(this.protestCenter.x - ms.position.x, this.protestCenter.z - ms.position.z);
         ms.rig.group.position.copy(ms.position);
         ms.rig.group.rotation.y = ms.yaw;
@@ -1330,9 +1383,23 @@ export class MumbaiWorldEngine {
     }
   }
 
+  private clampCameraClearOfBuildings(pos: THREE.Vector3): void {
+    if (this.currentZone !== 'mumbai_city') return;
+    const pad = 2.0;
+    for (const c of this.cityColliders) {
+      if (pos.x > c.minX - pad && pos.x < c.maxX + pad && pos.z > c.minZ - pad && pos.z < c.maxZ + pad && pos.y < 18) {
+        pos.y = 18.5;
+      }
+    }
+    pos.y = Math.max(2.6, pos.y);
+  }
+
   public focusOnCarProtest(): void {
     if (this.currentZone !== 'mumbai_city') {
       this.setWorldZone('mumbai_city');
+    } else {
+      this.scene.background = new THREE.Color('#C7DCF0');
+      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
     }
     // Keep VIP car safely parked on clear Civic Boulevard road & keep leader seated inside
     const safeCar = this.resolveCollisions(this.vipPos.x, this.vipPos.z, 2.2);
@@ -1355,7 +1422,7 @@ export class MumbaiWorldEngine {
     this.callbacks.onVehicleStateChange?.(true, this.convoyActive, null);
 
     this.camYaw = this.vipYaw + 0.55;
-    this.camPitch = 0.52;
+    this.camPitch = 0.56;
     this.targetCamDist = 22;
     this.camDist = 22;
     const horizDist = Math.cos(this.camPitch) * this.camDist;
@@ -1365,6 +1432,7 @@ export class MumbaiWorldEngine {
       this.vipPos.y + vertDist,
       this.vipPos.z + Math.cos(this.camYaw) * horizDist
     );
+    this.clampCameraClearOfBuildings(this.camera.position);
     this.camera.lookAt(this.vipPos.x, this.vipPos.y + 1.4, this.vipPos.z);
   }
 
@@ -1372,6 +1440,12 @@ export class MumbaiWorldEngine {
     if (this.activeProtest?.surroundCar) {
       this.focusOnCarProtest();
       return;
+    }
+    if (this.currentZone !== 'mumbai_city') {
+      this.setWorldZone('mumbai_city');
+    } else {
+      this.scene.background = new THREE.Color('#C7DCF0');
+      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
     }
     const anchor = PROTEST_ANCHORS[location] || PROTEST_ANCHORS.vidhan_bhavan;
     this.teleportToLandmark(
@@ -1388,9 +1462,9 @@ export class MumbaiWorldEngine {
     this.playerRig.group.position.copy(this.playerPos);
     this.playerRig.group.rotation.y = this.playerYaw;
     this.camYaw = 0.45;
-    this.camPitch = 0.42;
-    this.targetCamDist = 17.5;
-    this.camDist = 17.5;
+    this.camPitch = 0.46;
+    this.targetCamDist = 18;
+    this.camDist = 18;
 
     // Snap camera immediately so switching from Party HQ interior never crosses the dark void
     const horizDist = Math.cos(this.camPitch) * this.camDist;
@@ -1400,6 +1474,7 @@ export class MumbaiWorldEngine {
       this.playerPos.y + vertDist,
       this.playerPos.z + Math.cos(this.camYaw) * horizDist
     );
+    this.clampCameraClearOfBuildings(this.camera.position);
     this.camera.lookAt(this.playerPos.x, this.playerPos.y + 1.55, this.playerPos.z);
   }
 
@@ -2143,6 +2218,7 @@ export class MumbaiWorldEngine {
       targetAnchor.y + vertDist,
       targetAnchor.z + Math.cos(this.camYaw) * horizDist
     );
+    this.clampCameraClearOfBuildings(_desiredCamPos);
     const camLambda = 1 - Math.exp(-8.5 * dt);
     this.camera.position.lerp(_desiredCamPos, camLambda);
     _lookTarget.set(targetAnchor.x, targetAnchor.y + (this.vehiclePhase === 'driving' ? 1.4 : 1.55), targetAnchor.z);
@@ -2728,8 +2804,12 @@ export class MumbaiWorldEngine {
       if (this.disposed) return;
       const dt = Math.min(this.clock.getDelta(), 0.05);
       const elapsed = this.clock.getElapsedTime();
-      this.updateSimulation(dt, elapsed);
-      this.renderer.render(this.scene, this.camera);
+      try {
+        this.updateSimulation(dt, elapsed);
+        this.renderer.render(this.scene, this.camera);
+      } catch (err) {
+        console.warn('World frame skipped safely:', err);
+      }
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
       } else {

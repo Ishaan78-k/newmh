@@ -40,6 +40,27 @@ export interface HumanRig {
   archetype: CharacterArchetype;
 }
 
+export type CharacterMaterialCache = Map<string, THREE.MeshStandardMaterial>;
+
+export function createCharacterMaterialCache(): CharacterMaterialCache {
+  return new Map<string, THREE.MeshStandardMaterial>();
+}
+
+function getCachedMaterial(
+  cache: CharacterMaterialCache | undefined,
+  key: string,
+  factory: () => THREE.MeshStandardMaterial
+): THREE.MeshStandardMaterial {
+  if (!cache) return factory();
+  let mat = cache.get(key);
+  if (!mat) {
+    mat = factory();
+    mat.userData.sharedCached = true;
+    cache.set(key, mat);
+  }
+  return mat;
+}
+
 export interface HumanCharacterOptions {
   archetype?: CharacterArchetype;
   shirtColor: string;
@@ -56,6 +77,7 @@ export interface HumanCharacterOptions {
   uniformTexture?: THREE.Texture;
   scale?: number;
   disableCastShadow?: boolean;
+  materialCache?: CharacterMaterialCache;
   shadowTexture: THREE.Texture;
 }
 
@@ -64,45 +86,80 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
   const group = new THREE.Group();
   const s = opts.scale ?? 1;
   group.scale.setScalar(s);
+  const mc = opts.materialCache;
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: opts.skinColor, roughness: 0.68, metalness: 0.02 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: '#18181B', roughness: 0.85, metalness: 0.04 });
-  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.25 });
-  const pupilMat = new THREE.MeshStandardMaterial({ color: '#09090B', roughness: 0.15 });
-  const metalSilverMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.2, metalness: 0.9 });
-  const brassMat = new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.25, metalness: 0.85 });
-  const leatherBlackMat = new THREE.MeshStandardMaterial({ color: '#111318', roughness: 0.35, metalness: 0.15 });
+  const skinMat = getCachedMaterial(mc, `skin:${opts.skinColor}`, () =>
+    new THREE.MeshStandardMaterial({ color: opts.skinColor, roughness: 0.68, metalness: 0.02 })
+  );
+  const hairMat = getCachedMaterial(mc, 'hair:#18181B', () =>
+    new THREE.MeshStandardMaterial({ color: '#18181B', roughness: 0.85, metalness: 0.04 })
+  );
+  const eyeWhiteMat = getCachedMaterial(mc, 'eyeWhite', () =>
+    new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.25 })
+  );
+  const pupilMat = getCachedMaterial(mc, 'pupil', () =>
+    new THREE.MeshStandardMaterial({ color: '#09090B', roughness: 0.15 })
+  );
+  const metalSilverMat = getCachedMaterial(mc, 'metalSilver', () =>
+    new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.2, metalness: 0.9 })
+  );
+  const brassMat = getCachedMaterial(mc, 'brass', () =>
+    new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.25, metalness: 0.85 })
+  );
+  const leatherBlackMat = getCachedMaterial(mc, 'leatherBlack', () =>
+    new THREE.MeshStandardMaterial({ color: '#111318', roughness: 0.35, metalness: 0.15 })
+  );
 
   let upperMat: THREE.MeshStandardMaterial;
   let lowerMat: THREE.MeshStandardMaterial;
   let trouserMat: THREE.MeshStandardMaterial;
 
   if (archetype === 'main_leader') {
-    upperMat = new THREE.MeshStandardMaterial({
-      color: opts.kurtaTexture ? '#FFFFFF' : '#877B5B',
-      map: opts.kurtaTexture,
-      roughness: 0.84,
-      metalness: 0.03,
-    });
+    upperMat = getCachedMaterial(mc, `mainLeaderUpper:${opts.kurtaTexture ? 'tex' : 'flat'}`, () =>
+      new THREE.MeshStandardMaterial({
+        color: opts.kurtaTexture ? '#FFFFFF' : '#877B5B',
+        map: opts.kurtaTexture,
+        roughness: 0.84,
+        metalness: 0.03,
+      })
+    );
     lowerMat = upperMat;
-    trouserMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.72, metalness: 0.02 });
+    trouserMat = getCachedMaterial(mc, 'trouser:#F8FAFC', () =>
+      new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.72, metalness: 0.02 })
+    );
   } else if (archetype === 'police_officer') {
-    upperMat = new THREE.MeshStandardMaterial({
-      color: opts.uniformTexture ? '#FFFFFF' : '#141923',
-      map: opts.uniformTexture,
-      roughness: 0.68,
-      metalness: 0.08,
-    });
-    lowerMat = new THREE.MeshStandardMaterial({ color: '#0F131C', roughness: 0.72, metalness: 0.06 });
+    upperMat = getCachedMaterial(mc, `policeUpper:${opts.uniformTexture ? 'tex' : 'flat'}`, () =>
+      new THREE.MeshStandardMaterial({
+        color: opts.uniformTexture ? '#FFFFFF' : '#141923',
+        map: opts.uniformTexture,
+        roughness: 0.68,
+        metalness: 0.08,
+      })
+    );
+    lowerMat = getCachedMaterial(mc, 'policeLower:#0F131C', () =>
+      new THREE.MeshStandardMaterial({ color: '#0F131C', roughness: 0.72, metalness: 0.06 })
+    );
     trouserMat = lowerMat;
   } else if (archetype === 'military_soldier') {
-    upperMat = new THREE.MeshStandardMaterial({ color: '#4B5D3F', roughness: 0.78, metalness: 0.08 });
-    lowerMat = new THREE.MeshStandardMaterial({ color: '#37462E', roughness: 0.82, metalness: 0.08 });
-    trouserMat = new THREE.MeshStandardMaterial({ color: '#3A4A30', roughness: 0.82, metalness: 0.06 });
+    upperMat = getCachedMaterial(mc, 'milUpper', () =>
+      new THREE.MeshStandardMaterial({ color: '#4B5D3F', roughness: 0.78, metalness: 0.08 })
+    );
+    lowerMat = getCachedMaterial(mc, 'milLower', () =>
+      new THREE.MeshStandardMaterial({ color: '#37462E', roughness: 0.82, metalness: 0.08 })
+    );
+    trouserMat = getCachedMaterial(mc, 'milTrouser', () =>
+      new THREE.MeshStandardMaterial({ color: '#3A4A30', roughness: 0.82, metalness: 0.06 })
+    );
   } else {
-    upperMat = new THREE.MeshStandardMaterial({ color: opts.shirtColor, roughness: 0.78, metalness: 0.04 });
-    lowerMat = new THREE.MeshStandardMaterial({ color: opts.jacketColor, roughness: 0.65, metalness: 0.08 });
-    trouserMat = new THREE.MeshStandardMaterial({ color: opts.trouserColor, roughness: 0.8, metalness: 0.05 });
+    upperMat = getCachedMaterial(mc, `shirt:${opts.shirtColor}`, () =>
+      new THREE.MeshStandardMaterial({ color: opts.shirtColor, roughness: 0.78, metalness: 0.04 })
+    );
+    lowerMat = getCachedMaterial(mc, `jacket:${opts.jacketColor}`, () =>
+      new THREE.MeshStandardMaterial({ color: opts.jacketColor, roughness: 0.65, metalness: 0.08 })
+    );
+    trouserMat = getCachedMaterial(mc, `trouser:${opts.trouserColor}`, () =>
+      new THREE.MeshStandardMaterial({ color: opts.trouserColor, roughness: 0.8, metalness: 0.05 })
+    );
   }
 
   // Ground contact shadow

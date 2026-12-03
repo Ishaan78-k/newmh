@@ -32,6 +32,7 @@ import {
   Vote,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { getUnhappySeniorLeaders } from '../engine/simulation';
 import { GameState, InteractiveTargetInfo, ProtestLocationId } from '../types/game';
@@ -87,6 +88,105 @@ const PROTEST_LOC_NAMES: Record<ProtestLocationId, string> = {
   party_hq: 'Party HQ',
 };
 
+interface SwipeDismissBannerProps {
+  onDismiss: () => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+const SwipeDismissBanner: React.FC<SwipeDismissBannerProps> = ({ onDismiss, className = '', children }) => {
+  const [dragX, setDragX] = useState(0);
+  const [dismissingDir, setDismissingDir] = useState<number | null>(null);
+  const gestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    engaged: boolean;
+  } | null>(null);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.stopPropagation();
+    gestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      engaged: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId || dismissingDir !== null) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (!g.engaged) {
+      if (Math.abs(dx) > 9 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        g.engaged = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unsupported
+        }
+      } else if (Math.abs(dy) > 12) {
+        gestureRef.current = null;
+        return;
+      } else {
+        return;
+      }
+    }
+    e.stopPropagation();
+    setDragX(dx);
+  };
+
+  const finishGesture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    gestureRef.current = null;
+    if (!g.engaged) return;
+    e.stopPropagation();
+    if (Math.abs(dragX) >= 54) {
+      const dir = dragX >= 0 ? 1 : -1;
+      setDismissingDir(dir);
+      window.setTimeout(onDismiss, 160);
+    } else {
+      setDragX(0);
+    }
+  };
+
+  const translate = dismissingDir !== null ? dismissingDir * 340 : dragX;
+  const opacity = dismissingDir !== null ? 0 : Math.max(0.2, 1 - Math.abs(dragX) / 150);
+
+  return (
+    <div
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishGesture}
+      onPointerCancel={finishGesture}
+      style={{
+        transform: `translateX(${translate}px)`,
+        opacity,
+        transition: gestureRef.current?.engaged ? 'none' : 'transform 160ms ease-out, opacity 160ms ease-out',
+      }}
+      className={`pointer-events-auto touch-pan-y select-none relative ${className}`}
+    >
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setDismissingDir(1);
+          window.setTimeout(onDismiss, 140);
+        }}
+        aria-label="Dismiss notification"
+        className="absolute top-1.5 right-1.5 z-10 p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800/90 cursor-pointer"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+      {children}
+    </div>
+  );
+};
+
 export const GameHUD: React.FC<GameHUDProps> = ({
   state,
   nearestTarget,
@@ -122,6 +222,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [joyOffset, setJoyOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
+  const [dismissedProtestKey, setDismissedProtestKey] = useState<string | null>(null);
+  const [dismissedMsgId, setDismissedMsgId] = useState<string | null>(null);
+  const [dismissedVisitorKey, setDismissedVisitorKey] = useState<string | null>(null);
+  const [dismissedWarningKey, setDismissedWarningKey] = useState<string | null>(null);
+  const [dismissedSplitId, setDismissedSplitId] = useState<string | null>(null);
+
   const playerParty = state.parties[state.playerPartyId];
   const cmName = state.stateGovernment.formed
     ? state.politicians[state.stateGovernment.chiefMinisterId || '']?.fullName
@@ -139,12 +245,45 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     state.stateGovernment.activeAssemblyEvents.filter((e) => !e.resolved).length;
 
   const activeProtest = state.protest?.active ? state.protest : null;
+  const protestKey = activeProtest
+    ? `${activeProtest.location}:${activeProtest.title}:${activeProtest.currentOrder}:${activeProtest.policeCalled ? 1 : 0}:${activeProtest.surroundCar ? 1 : 0}:${activeProtest.againstPlayer ? 1 : 0}`
+    : null;
+  const showProtestCard = Boolean(activeProtest && protestKey !== dismissedProtestKey);
+
   const nextPollMod = state.nextElectionSwingPenalty ?? 0;
   const unreadMessages = (state.candidateMessages || []).filter((m) => m.status === 'unread');
   const latestUnreadMsg = unreadMessages[0] || null;
+  const showUnreadMsgCard = Boolean(latestUnreadMsg && latestUnreadMsg.id !== dismissedMsgId);
+
   const unhappyLeaders = getUnhappySeniorLeaders(state);
+  const warningKey = unhappyLeaders.length >= 2 ? `${state.day}:${unhappyLeaders.length}` : null;
+  const showWarningCard = Boolean(warningKey && warningKey !== dismissedWarningKey);
+
   const visitingPol = state.visitingLeader ? state.politicians[state.visitingLeader.politicianId] : null;
+  const visitorKey =
+    visitingPol && state.visitingLeader
+      ? `${state.visitingLeader.politicianId}:${state.visitingLeader.status}`
+      : null;
+  const showVisitorCard = Boolean(visitorKey && visitorKey !== dismissedVisitorKey);
+
   const latestSplit = state.partySplits?.[0] || null;
+  const showSplitCard = Boolean(
+    latestSplit &&
+      latestSplit.day === state.day &&
+      unhappyLeaders.length < 2 &&
+      latestSplit.id !== dismissedSplitId
+  );
+
+  // Prioritize at most one secondary banner visible at a time so mobile screens remain clear; sliding reveals the next
+  const activeSecondaryCard: 'msg' | 'visitor' | 'warning' | 'split' | null = showUnreadMsgCard
+    ? 'msg'
+    : showVisitorCard
+    ? 'visitor'
+    : showWarningCard
+    ? 'warning'
+    : showSplitCard
+    ? 'split'
+    : null;
 
   const zoneDisplayName =
     state.worldZone === 'living_bungalow_interior'
@@ -242,52 +381,69 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
-          {/* LIVE PROTEST & POLICE / MILITARY COMMAND BAR */}
-          {activeProtest && !activePanel && (
-            <div className="pointer-events-auto w-[min(26rem,92vw)] bg-slate-950/94 border border-rose-500/70 rounded-xl p-3.5 shadow-2xl space-y-2.5">
+          {/* LIVE PROTEST & POLICE / MILITARY COMMAND BAR (Swipe left/right to dismiss; compact reopen chip stays available) */}
+          {activeProtest && !activePanel && !showProtestCard && (
+            <button
+              onClick={() => setDismissedProtestKey(null)}
+              className="pointer-events-auto px-2.5 py-1.5 rounded-lg bg-rose-950/95 border border-rose-500/70 text-[11px] font-bold text-rose-200 flex items-center gap-1.5 shadow-lg cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span>
+                {activeProtest.surroundCar
+                  ? `${activeProtest.crowdCount} Around Car`
+                  : `Protest: ${PROTEST_LOC_NAMES[activeProtest.location]}`}
+              </span>
+              <span className="text-amber-300 underline ml-0.5">Commands</span>
+            </button>
+          )}
+
+          {activeProtest && !activePanel && showProtestCard && (
+            <SwipeDismissBanner
+              onDismiss={() => setDismissedProtestKey(protestKey)}
+              className="w-[min(21.5rem,calc(100vw-1rem))] sm:w-[24.5rem] bg-slate-950/94 border border-rose-500/70 rounded-xl p-2.5 sm:p-3.5 pr-7 shadow-2xl space-y-2"
+            >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2 min-w-0">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <div className="min-w-0">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-rose-300">
+                    <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide text-rose-300 leading-tight">
                       {activeProtest.surroundCar
-                        ? `${activeProtest.crowdCount} Protesters Block Your VIP Car`
-                        : `Protest Outside ${PROTEST_LOC_NAMES[activeProtest.location]}`}
+                        ? `${activeProtest.crowdCount} Protesters Block Car`
+                        : `Protest: ${PROTEST_LOC_NAMES[activeProtest.location]}`}
                     </div>
-                    <div className="text-xs font-bold text-white leading-snug">{activeProtest.title}</div>
-                    <p className="text-[11px] text-slate-300 leading-snug mt-0.5 line-clamp-2">{activeProtest.reason}</p>
+                    <div className="text-xs font-bold text-white leading-snug truncate">{activeProtest.title}</div>
+                    <p className="text-[10px] sm:text-[11px] text-slate-300 leading-snug mt-0.5 line-clamp-1 sm:line-clamp-2">
+                      {activeProtest.reason}
+                    </p>
                   </div>
                 </div>
                 <button
                   onClick={() => onFocusProtest(activeProtest.location, activeProtest.surroundCar)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-amber-300 flex items-center gap-1 shrink-0 cursor-pointer"
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] sm:text-[11px] font-semibold text-amber-300 flex items-center gap-1 shrink-0 cursor-pointer"
                   title={
                     activeProtest.surroundCar
                       ? 'Center camera on your VIP car surrounded by 100 protesters'
                       : 'Move outside to witness and command police on site'
                   }
                 >
-                  <Eye className="w-3.5 h-3.5" />
-                  {activeProtest.surroundCar ? 'Focus Car' : 'Go Outside'}
+                  <Eye className="w-3 h-3" />
+                  {activeProtest.surroundCar ? 'Focus' : 'Outside'}
                 </button>
               </div>
 
               {activeProtest.surroundCar && !activeProtest.againstPlayer && (
-                <div className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-sky-500/40 text-[11px] text-sky-200 leading-snug">
-                  Seated safely in SUV (cannot hit protesters). All car police stepped out around your car using lathis to block them without hitting anyone.
+                <div className="hidden sm:block px-2.5 py-1.5 rounded-lg bg-slate-900 border border-sky-500/40 text-[11px] text-sky-200 leading-snug">
+                  Seated safely in SUV (cannot hit protesters). Car police stepped out using lathis to block without hitting anyone.
                 </div>
               )}
 
               {activeProtest.againstPlayer ? (
-                <div className="space-y-2">
-                  <div className="p-2.5 rounded-lg bg-rose-950/90 border border-rose-500/60 text-[11px] text-rose-100 space-y-1.5">
+                <div className="space-y-1.5">
+                  <div className="p-2 rounded-lg bg-rose-950/90 border border-rose-500/60 text-[10px] sm:text-[11px] text-rose-100 space-y-1">
                     <div className="font-bold text-rose-300 uppercase tracking-wide">
-                      Criminal Offense Outrage — Citizens Demand Your Resignation!
+                      Criminal Offense — Citizens Demand Resignation!
                     </div>
-                    <p className="text-slate-200 leading-snug">
-                      Citizens are protesting against you outside {PROTEST_LOC_NAMES[activeProtest.location]}. Public pressure is forcing you to step down!
-                    </p>
-                    <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden">
+                    <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-rose-500 transition-all"
                         style={{ width: `${state.criminalCase?.pressureLevel ?? 75}%` }}
@@ -296,109 +452,103 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </div>
                   <button
                     onClick={onSubmitResignation}
-                    className="w-full py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow"
+                    className="w-full py-1.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow"
                   >
-                    <Gavel className="w-4 h-4" />
+                    <Gavel className="w-3.5 h-3.5" />
                     Submit Resignation Now
                   </button>
                 </div>
               ) : !activeProtest.policeCalled ? (
                 <button
                   onClick={onCallPolice}
-                  className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow"
+                  className="w-full py-1.5 sm:py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow"
                 >
-                  <ShieldAlert className="w-4 h-4" />
-                  Call Mumbai Police Squad (Hold Defensive Ring)
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  Call Mumbai Police Squad
                 </button>
               ) : activeProtest.currentOrder === 'military_protection' ? (
-                <div className="p-2 rounded-lg bg-emerald-950/85 border border-emerald-500/60 text-[11px] text-emerald-100 font-medium flex items-center gap-2">
+                <div className="p-2 rounded-lg bg-emerald-950/85 border border-emerald-500/60 text-[10px] sm:text-[11px] text-emerald-100 font-medium flex items-center gap-2">
                   <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>
-                    Military Armored Convoy &amp; Soldiers deployed — escorting {activeProtest.crowdCount} protesters clear safely while you stay in the car!
+                    Military Convoy deployed — escorting {activeProtest.crowdCount} protesters clear safely!
                   </span>
                 </div>
               ) : activeProtest.currentOrder === 'lathi_charge' ? (
-                <div className="p-2 rounded-lg bg-rose-950/80 border border-rose-500/50 text-[11px] text-rose-100 font-medium flex items-center gap-2">
+                <div className="p-2 rounded-lg bg-rose-950/80 border border-rose-500/50 text-[10px] sm:text-[11px] text-rose-100 font-medium flex items-center gap-2">
                   <Gavel className="w-4 h-4 text-rose-400 shrink-0" />
-                  <span>
-                    Police Lathi Charge ordered — Officers swinging sticks &amp; scattering crowd (-11% Trust, -7.5 Next-Election Swing).
-                  </span>
+                  <span>Police Lathi Charge active (-11% Trust, -7.5 Next Poll).</span>
                 </div>
               ) : activeProtest.currentOrder === 'dialogue' ? (
-                <div className="p-2 rounded-lg bg-emerald-950/80 border border-emerald-500/50 text-[11px] text-emerald-100 font-medium flex items-center gap-2">
+                <div className="p-2 rounded-lg bg-emerald-950/80 border border-emerald-500/50 text-[10px] sm:text-[11px] text-emerald-100 font-medium flex items-center gap-2">
                   <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Peaceful talks accepted — Protesters dispersing calmly (+4% Trust, +2.5 Next-Election Swing).</span>
+                  <span>Peaceful talks accepted — crowd dispersing calmly (+2.5 Next Poll).</span>
                 </div>
               ) : (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-sky-300">
-                    {activeProtest.surroundCar
-                      ? 'Police Holding Lathi Ring (Not Hitting) — Issue Your Order:'
-                      : 'Police Squad Deployed — Issue Your Command:'}
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5">
+                <div className="space-y-1">
+                  <div className="grid grid-cols-1 gap-1">
                     <button
                       onClick={onCallMilitary}
-                      className="w-full text-left px-2.5 py-2 rounded-lg bg-lime-950/80 hover:bg-lime-900/80 border border-lime-500/60 text-xs text-lime-100 flex items-center justify-between cursor-pointer"
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-lime-950/80 hover:bg-lime-900/80 border border-lime-500/60 text-[11px] sm:text-xs text-lime-100 flex items-center justify-between cursor-pointer"
                     >
                       <span className="font-bold flex items-center gap-1.5">
                         <ShieldAlert className="w-3.5 h-3.5 text-lime-400" />
-                        Call Military Protection (Safe Escort)
+                        Call Military Protection
                       </span>
-                      <span className="text-[10px] text-lime-300 font-semibold">Stay in Car</span>
+                      <span className="text-[10px] text-lime-300 font-semibold">Safe Escort</span>
                     </button>
                     {!activeProtest.surroundCar && (
                       <button
                         onClick={() => onPoliceOrder('cordon')}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-100 flex items-center justify-between cursor-pointer"
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] sm:text-xs text-slate-100 flex items-center justify-between cursor-pointer"
                       >
                         <span className="font-semibold flex items-center gap-1.5">
                           <Shield className="w-3.5 h-3.5 text-sky-400" />
-                          Hold Lathi Barricade (No Hit)
+                          Hold Barricade (No Hit)
                         </span>
                         <span className="text-[10px] text-slate-400">-0.8% Trust</span>
                       </button>
                     )}
                     <button
                       onClick={() => onPoliceOrder('dialogue')}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-600/50 text-xs text-emerald-100 flex items-center justify-between cursor-pointer"
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-600/50 text-[11px] sm:text-xs text-emerald-100 flex items-center justify-between cursor-pointer"
                     >
                       <span className="font-semibold flex items-center gap-1.5">
                         <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
-                        Peaceful Talks &amp; Relief (₹4 Cr)
+                        Peaceful Talks (₹4 Cr)
                       </span>
-                      <span className="text-[10px] text-emerald-300 font-semibold">+2.5 Next Poll</span>
+                      <span className="text-[10px] text-emerald-300 font-semibold">+2.5 Poll</span>
                     </button>
                     <button
                       onClick={() => onPoliceOrder('lathi_charge')}
-                      className="w-full text-left px-2.5 py-2 rounded-lg bg-rose-700 hover:bg-rose-600 border border-rose-400/60 text-xs text-white flex items-center justify-between cursor-pointer"
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 border border-rose-400/60 text-[11px] sm:text-xs text-white flex items-center justify-between cursor-pointer"
                     >
                       <span className="font-bold flex items-center gap-1.5">
                         <Gavel className="w-3.5 h-3.5 text-amber-200" />
-                        Order Police Lathi Charge (Hit Crowd)
+                        Lathi Charge (Hit Crowd)
                       </span>
-                      <span className="text-[10px] text-amber-200 font-bold">-7.5 Next Poll!</span>
+                      <span className="text-[10px] text-amber-200 font-bold">-7.5 Poll</span>
                     </button>
                   </div>
                 </div>
               )}
-            </div>
+              <div className="text-[9px] text-slate-500 sm:hidden">Slide card left/right to hide</div>
+            </SwipeDismissBanner>
           )}
 
-          {/* UNREAD CANDIDATE GRIEVANCE ALERT (Direct message requiring solution) */}
-          {latestUnreadMsg && !activePanel && (
-            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-amber-500/70 rounded-xl p-3 shadow-2xl flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
+          {/* SINGLE COMPACT SWIPE-TO-DISMISS SECONDARY NOTIFICATION (Never floods phone viewport) */}
+          {!activePanel && activeSecondaryCard === 'msg' && latestUnreadMsg && (
+            <SwipeDismissBanner
+              onDismiss={() => setDismissedMsgId(latestUnreadMsg.id)}
+              className="w-[min(21.5rem,calc(100vw-1rem))] sm:w-[24.5rem] bg-slate-950/94 border border-amber-500/70 rounded-xl p-2.5 pr-8 shadow-2xl flex items-center justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2 min-w-0">
                 <Mail className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="text-[11px] font-bold text-amber-300">
-                    Candidate Message ({unreadMessages.length} Urgent)
+                  <div className="text-[10px] sm:text-[11px] font-bold text-amber-300">
+                    New Message ({unreadMessages.length})
                   </div>
                   <div className="text-xs font-bold text-white truncate">
                     {latestUnreadMsg.senderName}: {latestUnreadMsg.subject}
-                  </div>
-                  <div className="text-[10px] text-slate-300 truncate">
-                    Reply with a solution or they may resign &amp; join another party!
                   </div>
                 </div>
               </div>
@@ -408,47 +558,46 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               >
                 Reply
               </button>
-            </div>
+            </SwipeDismissBanner>
           )}
-          {/* VISITING LEADER CAR ARRIVAL / MEETING BANNER */}
-          {visitingPol && state.visitingLeader && !activePanel && (
-            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-sky-500/70 rounded-xl p-3 shadow-2xl flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
+
+          {!activePanel && activeSecondaryCard === 'visitor' && visitingPol && state.visitingLeader && (
+            <SwipeDismissBanner
+              onDismiss={() => setDismissedVisitorKey(visitorKey)}
+              className="w-[min(21.5rem,calc(100vw-1rem))] sm:w-[24.5rem] bg-slate-950/94 border border-sky-500/70 rounded-xl p-2.5 pr-8 shadow-2xl flex items-center justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2 min-w-0">
                 <Car className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="text-[11px] font-bold text-sky-300">
+                  <div className="text-[11px] font-bold text-sky-300 truncate">
                     {state.visitingLeader.status === 'arrived'
-                      ? `${visitingPol.fullName} Arrived & Waiting`
-                      : `${visitingPol.fullName} Driving Over...`}
+                      ? `${visitingPol.fullName} Arrived`
+                      : `${visitingPol.fullName} Driving Over`}
                   </div>
-                  <div className="text-[10px] text-slate-300 truncate">
-                    {state.visitingLeader.status === 'arrived'
-                      ? 'Stepped out of their vehicle — click Talk Now to negotiate.'
-                      : 'Watch their car drive up in 3D before stepping out to greet you.'}
-                  </div>
+                  <div className="text-[10px] text-slate-300 truncate">Tap to negotiate 1-on-1</div>
                 </div>
               </div>
               <button
                 onClick={() => onOpenPanel('leader_call')}
                 className="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
               >
-                {state.visitingLeader.status === 'arrived' ? 'Talk Now' : 'View'}
+                {state.visitingLeader.status === 'arrived' ? 'Talk' : 'View'}
               </button>
-            </div>
+            </SwipeDismissBanner>
           )}
 
-          {/* SENIOR LEADER FACTION SPLIT RISK ALERT */}
-          {unhappyLeaders.length >= 2 && !activePanel && (
-            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-rose-500/70 rounded-xl p-3 shadow-2xl flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
+          {!activePanel && activeSecondaryCard === 'warning' && unhappyLeaders.length >= 2 && (
+            <SwipeDismissBanner
+              onDismiss={() => setDismissedWarningKey(warningKey)}
+              className="w-[min(21.5rem,calc(100vw-1rem))] sm:w-[24.5rem] bg-slate-950/94 border border-rose-500/70 rounded-xl p-2.5 pr-8 shadow-2xl flex items-center justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="text-[11px] font-bold text-rose-300">
-                    Party Split Warning ({unhappyLeaders.length}/3 Unhappy Senior Leaders)
+                  <div className="text-[11px] font-bold text-rose-300 truncate">
+                    Split Warning ({unhappyLeaders.length}/3 Unhappy Leaders)
                   </div>
-                  <div className="text-[10px] text-slate-300 truncate">
-                    Call leaders by car to calm rebellion before they form a rival faction!
-                  </div>
+                  <div className="text-[10px] text-slate-300 truncate">Call leaders by car to calm rebellion</div>
                 </div>
               </div>
               <button
@@ -457,17 +606,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               >
                 Call
               </button>
-            </div>
+            </SwipeDismissBanner>
           )}
 
-          {/* RECENT PARTY SPLIT BANNER (when a Shiv Sena-style split happened) */}
-          {latestSplit && latestSplit.day === state.day && unhappyLeaders.length < 2 && !activePanel && (
-            <div className="pointer-events-auto w-[min(25rem,92vw)] bg-slate-950/94 border border-rose-500/70 rounded-xl p-3 shadow-2xl">
-              <div className="text-[11px] font-bold text-rose-300 uppercase">
+          {!activePanel && activeSecondaryCard === 'split' && latestSplit && (
+            <SwipeDismissBanner
+              onDismiss={() => setDismissedSplitId(latestSplit.id)}
+              className="w-[min(21.5rem,calc(100vw-1rem))] sm:w-[24.5rem] bg-slate-950/94 border border-rose-500/70 rounded-xl p-2.5 pr-8 shadow-2xl"
+            >
+              <div className="text-[11px] font-bold text-rose-300 uppercase truncate">
                 Faction Split: {latestSplit.newPartyName}
               </div>
-              <div className="text-[10px] text-slate-200 mt-0.5 leading-snug">{latestSplit.summary}</div>
-            </div>
+              <div className="text-[10px] text-slate-200 mt-0.5 line-clamp-2 leading-snug">{latestSplit.summary}</div>
+            </SwipeDismissBanner>
           )}
         </div>
 
@@ -549,7 +700,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Toast Notification (if active) */}
       {toastMessage && (
-        <div className="mx-auto bg-slate-950/95 border border-amber-500/50 text-amber-100 px-4 py-2 rounded-lg text-xs font-medium shadow-lg">
+        <div className="mx-auto max-w-[min(24rem,90vw)] bg-slate-950/95 border border-amber-500/50 text-amber-100 px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium text-center shadow-lg line-clamp-2">
           {toastMessage}
         </div>
       )}

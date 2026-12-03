@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -36,13 +36,23 @@ export const SocialAndMessagesModal: React.FC<SocialAndMessagesModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<'messages' | 'social'>(initialTab);
+  const [showHistory, setShowHistory] = useState(false);
   const messages = state.candidateMessages || [];
   const socialFeed = state.socialFeed || [];
-  const [selectedMsgId, setSelectedMsgId] = useState<string>(messages[0]?.id || '');
+  const unreadMessages = useMemo(() => messages.filter((m) => m.status === 'unread'), [messages]);
+  const handledMessages = useMemo(() => messages.filter((m) => m.status !== 'unread'), [messages]);
+  const visibleMessages = showHistory ? handledMessages : unreadMessages;
+  const [selectedMsgId, setSelectedMsgId] = useState<string>(unreadMessages[0]?.id || '');
   const [customPostText, setCustomPostText] = useState('');
 
-  const unreadCount = messages.filter((m) => m.status === 'unread').length;
-  const selectedMsg = messages.find((m) => m.id === selectedMsgId) || messages[0] || null;
+  useEffect(() => {
+    if (!visibleMessages.some((m) => m.id === selectedMsgId)) {
+      setSelectedMsgId(visibleMessages[0]?.id || '');
+    }
+  }, [visibleMessages, selectedMsgId]);
+
+  const unreadCount = unreadMessages.length;
+  const selectedMsg = visibleMessages.find((m) => m.id === selectedMsgId) || visibleMessages[0] || null;
   const selectedPolitician = selectedMsg ? state.politicians[selectedMsg.politicianId] : undefined;
   const playerParty = state.parties[state.playerPartyId];
 
@@ -145,63 +155,101 @@ export const SocialAndMessagesModal: React.FC<SocialAndMessagesModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6">
           {tab === 'messages' ? (
-            messages.length === 0 ? (
-              <div className="p-10 rounded-xl bg-slate-900/50 border border-slate-800 text-center space-y-2">
-                <Mail className="w-8 h-8 text-slate-500 mx-auto" />
-                <h3 className="text-base font-bold text-white">No Candidate Grievances Right Now</h3>
-                <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  When candidates or district leaders feel unhappy with ticket replacements, tough policies, or police actions, they will message you directly here.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 h-full">
-                {/* Left Column: Inbox List */}
-                <div className="lg:col-span-5 space-y-2.5 max-h-[66vh] overflow-y-auto pr-1">
-                  {messages.map((m) => {
-                    const isSelected = selectedMsg?.id === m.id;
-                    const pol = state.politicians[m.politicianId];
-                    return (
-                      <button
-                        key={m.id}
-                        onClick={() => setSelectedMsgId(m.id)}
-                        className={`w-full text-left p-3.5 rounded-xl border space-y-1.5 cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-slate-900 border-amber-500'
-                            : 'bg-slate-900/60 border-slate-800 hover:bg-slate-900'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-white truncate">{m.senderName}</span>
-                          {m.status === 'unread' ? (
-                            <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold shrink-0">
-                              NEEDS REPLY
-                            </span>
-                          ) : m.status === 'resolved_stayed' ? (
-                            <span className="px-2 py-0.5 rounded bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-[10px] font-semibold shrink-0">
-                              Agreed &amp; Stayed
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-600/40 text-[10px] font-semibold shrink-0">
-                              Resigned &amp; Defected
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-amber-300 font-semibold truncate">{m.subject}</div>
-                        <div className="text-[11px] text-slate-400 flex items-center justify-between">
-                          <span>
-                            {pol?.position || m.senderPosition} · {m.district}
-                          </span>
-                          <span className="tabular-nums">Day {m.day}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
+            <div className="space-y-4">
+              {/* New vs Past History Filter Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setShowHistory(false)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      !showHistory
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                    }`}
+                  >
+                    New Messages ({unreadMessages.length})
+                  </button>
+                  {handledMessages.length > 0 && (
+                    <button
+                      onClick={() => setShowHistory(true)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        showHistory
+                          ? 'bg-slate-700 text-white'
+                          : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
+                      }`}
+                    >
+                      Past Handled ({handledMessages.length})
+                    </button>
+                  )}
                 </div>
+                <span className="text-[11px] text-slate-400">
+                  {showHistory
+                    ? 'Viewing already resolved messages'
+                    : 'Resolved messages clear automatically so only new alerts stay here'}
+                </span>
+              </div>
 
-                {/* Right Column: Selected Message & Solution Options */}
-                <div className="lg:col-span-7">
+              {visibleMessages.length === 0 ? (
+                <div className="p-8 sm:p-10 rounded-xl bg-slate-900/50 border border-slate-800 text-center space-y-2">
+                  <Mail className="w-8 h-8 text-emerald-400 mx-auto" />
+                  <h3 className="text-base font-bold text-white">
+                    {showHistory ? 'No Past Messages Yet' : 'All New Candidate Messages Handled'}
+                  </h3>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    {showHistory
+                      ? 'Handled grievances and defections will be archived here.'
+                      : 'No pending new grievances right now. Whenever a candidate raises a new concern, it will appear here.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 h-full">
+                  {/* Left Column: Inbox List (Only Unread/New unless History toggled) */}
+                  <div className="lg:col-span-5 space-y-2 max-h-[34vh] lg:max-h-[62vh] overflow-y-auto pr-1">
+                    {visibleMessages.map((m) => {
+                      const isSelected = selectedMsg?.id === m.id;
+                      const pol = state.politicians[m.politicianId];
+                      return (
+                        <button
+                          key={m.id}
+                          onClick={() => setSelectedMsgId(m.id)}
+                          className={`w-full text-left p-3 rounded-xl border space-y-1 cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-slate-900 border-amber-500'
+                              : 'bg-slate-900/60 border-slate-800 hover:bg-slate-900'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-white truncate">{m.senderName}</span>
+                            {m.status === 'unread' ? (
+                              <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold shrink-0">
+                                NEW
+                              </span>
+                            ) : m.status === 'resolved_stayed' ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-[10px] font-semibold shrink-0">
+                                Agreed &amp; Stayed
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-600/40 text-[10px] font-semibold shrink-0">
+                                Resigned &amp; Defected
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-amber-300 font-semibold truncate">{m.subject}</div>
+                          <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                            <span>
+                              {pol?.position || m.senderPosition} · {m.district}
+                            </span>
+                            <span className="tabular-nums">Day {m.day}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right Column: Selected Message & Solution Options */}
+                  <div className="lg:col-span-7">
                   {selectedMsg && (
                     <div className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-5">
                       <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-800">
@@ -321,9 +369,10 @@ export const SocialAndMessagesModal: React.FC<SocialAndMessagesModalProps> = ({
                       )}
                     </div>
                   )}
+                  </div>
                 </div>
-              </div>
-            )
+              )}
+            </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* Main Social Timeline */}

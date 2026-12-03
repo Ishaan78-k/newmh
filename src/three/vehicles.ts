@@ -252,16 +252,27 @@ export function createMumbaiPoliceThar(
     metalness: 0.85,
   });
 
-  // Clear realistic tinted glass so seated police officers & VIP leader are clearly visible inside!
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: '#BAE6FD',
-    roughness: 0.08,
-    metalness: 0.12,
-    transparent: true,
-    opacity: isSoftwareGl ? 0.32 : 0.34,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+  // Clear realistic tinted glass (lightweight standard material for military/softwareGL)
+  const glassMat =
+    isMilitary || isSoftwareGl
+      ? new THREE.MeshStandardMaterial({
+          color: isMilitary ? '#475569' : '#BAE6FD',
+          roughness: 0.14,
+          metalness: 0.15,
+          transparent: true,
+          opacity: isMilitary ? 0.55 : 0.34,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          color: '#BAE6FD',
+          roughness: 0.08,
+          metalness: 0.12,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
 
   // Lower chassis underbody
   const chassis = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth - 0.14, 0.24, 4.1), trimBlackMat);
@@ -485,7 +496,7 @@ export function createMumbaiPoliceThar(
       bodyPivot.add(pOcc);
       seatedPoliceOccupants.push(pOcc);
     });
-  } else {
+  } else if (!isMilitary) {
     // VIP Flagship SUV: 4 Police Officers inside + Center Executive VIP Seat for Main Leader!
     const vipPoliceSeats: [number, number, boolean][] = [
       [-0.48, 0.02, true], // Front Left Police Driver
