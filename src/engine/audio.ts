@@ -158,6 +158,26 @@ class SoundEngine {
       osc.stop(now + offset + 0.13);
     });
   }
+
+  public playSirenBurst(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const tones = [660, 880, 660, 880];
+    tones.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.22);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.22);
+      gain.gain.linearRampToValueAtTime(0.045, now + idx * 0.22 + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.22 + 0.21);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.22);
+      osc.stop(now + idx * 0.22 + 0.22);
+    });
+  }
 }
 
 export const soundEngine = new SoundEngine();

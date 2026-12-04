@@ -35,6 +35,7 @@ import {
   startOrAdvanceInfrastructureProject,
   takePartyLoan,
 } from '../engine/simulation';
+import { resolveNoConfidenceVote } from '../engine/politicalCrisis';
 import { soundEngine } from '../engine/audio';
 import { BMC_CIVIC_ISSUES } from '../data/maharashtraData';
 import {
@@ -55,6 +56,7 @@ interface GovernmentCabinetModalProps {
   initialMode?: GovModalMode;
   onUpdateState: (updater: (prev: GameState) => GameState, toast?: string) => void;
   onFocusProtest?: (location: ProtestLocationId, surroundCar?: boolean) => void;
+  onOpenOppositionHq?: () => void;
   onClose: () => void;
 }
 
@@ -63,10 +65,20 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
   initialMode,
   onUpdateState,
   onFocusProtest,
+  onOpenOppositionHq,
   onClose,
 }) => {
+  const isCivicActive =
+    state.activeElectionType === 'bmc' ||
+    state.activeElectionType === 'municipal_corp' ||
+    state.activeElectionType === 'municipal_council';
   const [mode, setMode] = useState<GovModalMode>(
-    initialMode || (state.activeElectionType === 'bmc' ? 'bmc' : 'state')
+    initialMode || (isCivicActive ? 'bmc' : 'state')
+  );
+  const [civicBodyType, setCivicBodyType] = useState<'bmc' | 'municipal_corp' | 'municipal_council'>(
+    state.activeElectionType === 'municipal_corp' || state.activeElectionType === 'municipal_council'
+      ? state.activeElectionType
+      : state.municipalGovernment.bodyType || 'bmc'
   );
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [poachSearch, setPoachSearch] = useState('');
@@ -97,9 +109,9 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
   const [selectedCmId, setSelectedCmId] = useState<string>(state.stateGovernment.chiefMinisterId || '');
   const [selectedDyCmIds, setSelectedDyCmIds] = useState<string[]>(state.stateGovernment.deputyCmIds);
 
-  // BMC Government Selection
-  const bmcTally = useMemo(() => getLatestElectionSeatTally(state, 'bmc'), [state]);
-  const bmcTotal = state.constituencies.bmc.length;
+  // Civic / Municipal Government Selection (BMC 227, Municipal Corp 120, Municipal Council 45)
+  const bmcTally = useMemo(() => getLatestElectionSeatTally(state, civicBodyType), [state, civicBodyType]);
+  const bmcTotal = state.constituencies[civicBodyType].length;
   const bmcMajority = getMajorityMark(bmcTotal);
 
   const [bmcCoalitionIds, setBmcCoalitionIds] = useState<string[]>(() => {
@@ -116,8 +128,8 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
   }, [state, coalitionIds]);
 
   const eligibleCorporators = useMemo(() => {
-    return bmcCoalitionIds.flatMap((pid) => getElectedPoliticiansForParty(state, 'bmc', pid));
-  }, [state, bmcCoalitionIds]);
+    return bmcCoalitionIds.flatMap((pid) => getElectedPoliticiansForParty(state, civicBodyType, pid));
+  }, [state, bmcCoalitionIds, civicBodyType]);
 
   const vsCoalitionSeats = useMemo(() => {
     const all = new Set([...coalitionIds, ...outsideIds]);
@@ -143,6 +155,11 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
   const handleFloorTest = () => {
     const cmId = selectedCmId || eligibleMlas[0]?.id;
     if (!cmId) return;
+    if (vsCoalitionSeats < vsMajority) {
+      setActionNotice(
+        `Strict Majority Rule: Government requires at least ${vsMajority} of ${vsTotal} MLAs (currently ${vsCoalitionSeats}). Add alliance partners or acquire winning MLAs first.`
+      );
+    }
     soundEngine.playGavel();
     onUpdateState((prev) => {
       const { nextState, passedFloorTest } = formStateGovernment(prev, {
@@ -153,7 +170,22 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
       });
       if (passedFloorTest) soundEngine.playVictoryFanfare();
       return nextState;
-    }, vsCoalitionSeats >= vsMajority ? 'Floor Test Passed! Maharashtra Government formed.' : 'Floor Test short of majority — add coalition partners or outside support.');
+    }, vsCoalitionSeats >= vsMajority ? 'Floor Test Passed! Maharashtra Government formed.' : `Floor Test short (${vsCoalitionSeats}/${vsMajority}) — cannot form CM government yet.`);
+  };
+
+  const handleResolveNoConfidence = () => {
+    soundEngine.playGavel();
+    let lostVote = false;
+    onUpdateState((prev) => {
+      const res = resolveNoConfidenceVote(prev);
+      setActionNotice(res.summary);
+      lostVote = !res.survived;
+      return res.nextState;
+    });
+    if (lostVote && onOpenOppositionHq) {
+      onClose();
+      onOpenOppositionHq();
+    }
   };
 
   const handleAssignMinistry = (ministryId: string, polId: string) => {
@@ -191,9 +223,10 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
         rulingPartyIds: bmcCoalitionIds,
         mayorId,
         deputyMayorId: dyId,
+        bodyType: civicBodyType,
       });
       return nextState;
-    }, bmcCoalitionSeats >= bmcMajority ? 'BMC Mayor elected in Corporator House Vote!' : 'Mayoral vote failed — need more corporator support.');
+    }, bmcCoalitionSeats >= bmcMajority ? `Mayor/President elected (${bmcCoalitionSeats}/${bmcTotal})!` : `Mayoral vote short (${bmcCoalitionSeats}/${bmcMajority}) — need majority corporator support.`);
   };
 
   const handleMunicipalProject = (issue: CivicIssue) => {
@@ -1144,6 +1177,25 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
               </div>
             ) : (
               <div className="space-y-6">
+                {state.stateGovernment.noConfidenceActive && (
+                  <div className="p-4 rounded-xl bg-rose-950/60 border border-rose-500/60 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold uppercase text-rose-300">
+                        No-Confidence Motion Active in Vidhan Bhavan
+                      </div>
+                      <p className="text-xs text-rose-100 mt-0.5">
+                        {state.stateGovernment.noConfidenceReason ||
+                          'Opposition filed a No-Confidence Motion testing your 145/288 majority.'}
+                      </p>
+                    </div>
+                    <button
+                      onClick={handleResolveNoConfidence}
+                      className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      Defend No-Confidence Vote (288 MLAs)
+                    </button>
+                  </div>
+                )}
                 {/* Governor Invitation & Coalition Builder */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                   <div className="lg:col-span-5 p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
@@ -1368,24 +1420,67 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
               </div>
             )
           ) : !hasBmcResults ? (
-            <div className="p-8 rounded-xl bg-slate-900/50 border border-slate-800 text-center space-y-2">
-              <h3 className="text-base font-bold text-white">BMC Municipal Election Pending</h3>
+            <div className="p-8 rounded-xl bg-slate-900/50 border border-slate-800 text-center space-y-4">
+              <div className="flex flex-wrap justify-center gap-2">
+                {(
+                  [
+                    { id: 'bmc', label: `BMC (${state.constituencies.bmc.length})` },
+                    { id: 'municipal_corp', label: `Municipal Corp (${state.constituencies.municipal_corp.length})` },
+                    { id: 'municipal_council', label: `Municipal Council (${state.constituencies.municipal_council.length})` },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    onClick={() => setCivicBodyType(b.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                      civicBodyType === b.id ? 'bg-pink-600 text-white' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+              <h3 className="text-base font-bold text-white">
+                {civicBodyType.replace('_', ' ').toUpperCase()} Municipal Election Pending
+              </h3>
               <p className="text-xs text-slate-400">
-                Run live counting for the {bmcTotal}-ward BMC Municipal Election first to convene the corporator mayoral election and Standing Committee allocation.
+                Run live counting for the {bmcTotal}-ward {civicBodyType.replace('_', ' ')} election first to convene the corporator Mayor / Council President vote and Standing Committee allocation.
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'bmc', label: `BMC (${state.constituencies.bmc.length} Wards)` },
+                    { id: 'municipal_corp', label: `Municipal Corp (${state.constituencies.municipal_corp.length} Wards)` },
+                    { id: 'municipal_council', label: `Municipal Council (${state.constituencies.municipal_council.length} Wards)` },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    onClick={() => setCivicBodyType(b.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                      civicBodyType === b.id ? 'bg-pink-600 text-white' : 'bg-slate-900 border border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               {/* Left: Mayoral Support & Corporator Vote */}
               <div className="lg:col-span-5 p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-white">BMC Corporator House Vote</h3>
+                  <h3 className="text-sm font-bold text-white">
+                    {civicBodyType === 'municipal_council' ? 'Council President Vote' : 'Corporator Mayoral Vote'}
+                  </h3>
                   <span
                     className={`text-xs font-mono-tabular font-bold ${
                       bmcCoalitionSeats >= bmcMajority ? 'text-emerald-400' : 'text-rose-400'
                     }`}
                   >
-                    {bmcCoalitionSeats} / {bmcMajority} corporators
+                    {bmcCoalitionSeats} / {bmcMajority} majority
                   </span>
                 </div>
 
@@ -1541,6 +1636,7 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                     ))}
                   </div>
                 </div>
+              </div>
               </div>
             </div>
           )}

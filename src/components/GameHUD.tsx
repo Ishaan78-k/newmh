@@ -22,8 +22,10 @@ import {
   Newspaper,
   Pause,
   PhoneCall,
+  Radar,
   Radio,
   Save,
+  Scale,
   Shield,
   ShieldAlert,
   TrendingUp,
@@ -34,9 +36,18 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { getDissatisfiedRepresentatives } from '../engine/politicalCrisis';
+import { ConvoyTacticalOptionId, createDefaultSecurityTelemetry } from '../engine/securitySimulation';
 import { getUnhappySeniorLeaders } from '../engine/simulation';
-import { GameState, InteractiveTargetInfo, ProtestLocationId } from '../types/game';
+import {
+  GameState,
+  InteractiveTargetInfo,
+  PoliceResponseLevel,
+  ProtestLocationId,
+  WorldMapSnapshot,
+} from '../types/game';
 import { PartySymbolIcon } from './PartyVisuals';
+import { TacticalMinimap } from './TacticalMinimap';
 
 export type ActivePanelId =
   | null
@@ -48,10 +59,15 @@ export type ActivePanelId =
   | 'manifesto'
   | 'comms'
   | 'leader_call'
+  | 'security_dashboard'
+  | 'emergency_meeting'
+  | 'corruption_console'
+  | 'opposition_hq'
   | 'pause';
 
 interface GameHUDProps {
   state: GameState;
+  mapSnapshot: WorldMapSnapshot;
   nearestTarget: InteractiveTargetInfo | null;
   activePanel: ActivePanelId;
   muted: boolean;
@@ -74,10 +90,21 @@ interface GameHUDProps {
   onCallPolice: () => void;
   onCallMilitary: () => void;
   onPoliceOrder: (order: 'cordon' | 'dialogue' | 'lathi_charge') => void;
+  onPoliceResponseLevel: (level: PoliceResponseLevel) => void;
+  onConvoyOption: (option: ConvoyTacticalOptionId) => void;
+  onRecoverSecurityCollapse: () => void;
   onFocusProtest: (location: ProtestLocationId, surroundCar?: boolean) => void;
   onTriggerControversialOrder: () => void;
   onTriggerFight: () => void;
   onSubmitResignation: () => void;
+  arrestSequenceInfo?: {
+    active: boolean;
+    politicianName: string;
+    houseRole: string;
+    amountCr: number;
+    stageLabel: string;
+  } | null;
+  onSkipArrestSequence?: () => void;
   toastMessage: string | null;
 }
 
@@ -86,6 +113,10 @@ const PROTEST_LOC_NAMES: Record<ProtestLocationId, string> = {
   mantralaya: 'Mantralaya',
   bmc: 'BMC HQ',
   party_hq: 'Party HQ',
+  residence: 'CM Residence',
+  mla_office: 'MLA / MP Office',
+  rally_ground: 'Azad Maidan',
+  opposition_hq: 'Opposition HQ',
 };
 
 interface SwipeDismissBannerProps {
@@ -189,6 +220,7 @@ const SwipeDismissBanner: React.FC<SwipeDismissBannerProps> = ({ onDismiss, clas
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   state,
+  mapSnapshot,
   nearestTarget,
   activePanel,
   muted,
@@ -211,14 +243,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onCallPolice,
   onCallMilitary,
   onPoliceOrder,
+  onPoliceResponseLevel,
+  onConvoyOption,
+  onRecoverSecurityCollapse,
   onFocusProtest,
   onTriggerControversialOrder,
   onTriggerFight,
   onSubmitResignation,
+  arrestSequenceInfo,
+  onSkipArrestSequence,
   toastMessage,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [teleportOpen, setTeleportOpen] = useState(false);
+  const [showMinimap, setShowMinimap] = useState(true);
   const [joyOffset, setJoyOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
@@ -232,12 +270,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const cmName = state.stateGovernment.formed
     ? state.politicians[state.stateGovernment.chiefMinisterId || '']?.fullName
     : null;
+  const sec = state.security || createDefaultSecurityTelemetry();
+  const dissatisfiedCount = getDissatisfiedRepresentatives(state).length;
+  const activeCorruptionCount = (state.corruptionCases || []).filter(
+    (c) => c.status !== 'arrested' && c.status !== 'dismissed'
+  ).length;
 
   const electionLabel =
     state.activeElectionType === 'vidhan_sabha'
       ? 'Vidhan Sabha (288)'
       : state.activeElectionType === 'lok_sabha'
       ? 'Lok Sabha (48)'
+      : state.activeElectionType === 'municipal_corp'
+      ? `Municipal Corp (${state.constituencies.municipal_corp.length})`
+      : state.activeElectionType === 'municipal_council'
+      ? `Municipal Council (${state.constituencies.municipal_council.length})`
       : `BMC (${state.constituencies.bmc.length} Wards)`;
 
   const pendingEventsCount =
@@ -367,6 +414,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </div>
               )}
               <div>
+                <span className="text-slate-400">Crowd Pressure </span>
+                <span
+                  className={`font-bold ${
+                    sec.crowdPressure >= 65
+                      ? 'text-emerald-400'
+                      : sec.crowdPressure >= 30
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                  }`}
+                >
+                  {Math.round(sec.crowdPressure)}/100
+                </span>
+              </div>
+              <div className="hidden sm:block">
+                <span className="text-slate-400">Dissidents </span>
+                <span className={`font-bold ${dissatisfiedCount >= 20 ? 'text-rose-400' : 'text-slate-200'}`}>
+                  {dissatisfiedCount}/20
+                </span>
+              </div>
+              <div>
                 <span className="text-slate-400">Day </span>
                 <span className="font-semibold text-white">
                   {state.day} ({state.cycleYear})
@@ -378,8 +445,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <span className="font-semibold text-sky-300">{cmName}</span>
                 </div>
               )}
+              {state.phase === 'opposition' && (
+                <span className="font-bold text-rose-400">OPPOSITION MODE</span>
+              )}
+              {state.stateGovernment.noConfidenceActive && (
+                <span className="font-bold text-rose-400">NO-CONFIDENCE MOTION</span>
+              )}
             </div>
           </div>
+
+          {/* LIVE 3D ACB ARREST BROADCAST STRIP (Non-blocking during cinematic 3D arrest) */}
+          {!activePanel && arrestSequenceInfo?.active && (
+            <div className="pointer-events-auto w-[min(24rem,calc(100vw-1rem))] sm:w-[29rem] bg-slate-950/94 border border-rose-500/80 rounded-xl px-3.5 py-2.5 shadow-2xl flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
+                  <Gavel className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  LIVE ACB ARREST · {arrestSequenceInfo.houseRole} {arrestSequenceInfo.politicianName} (₹
+                  {arrestSequenceInfo.amountCr} Cr)
+                </div>
+                <div className="text-xs font-semibold text-white truncate mt-0.5">
+                  {arrestSequenceInfo.stageLabel}
+                </div>
+              </div>
+              {onSkipArrestSequence && (
+                <button
+                  onClick={onSkipArrestSequence}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-amber-300 shrink-0 cursor-pointer"
+                >
+                  Free Cam
+                </button>
+              )}
+            </div>
+          )}
 
           {/* LIVE PROTEST & POLICE / MILITARY COMMAND BAR (Swipe left/right to dismiss; compact reopen chip stays available) */}
           {activeProtest && !activePanel && !showProtestCard && (
@@ -433,9 +530,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
               {activeProtest.surroundCar && !activeProtest.againstPlayer && (
                 <div className="hidden sm:block px-2.5 py-1.5 rounded-lg bg-slate-900 border border-sky-500/40 text-[11px] text-sky-200 leading-snug">
-                  Seated safely in SUV (cannot hit protesters). Car police stepped out using lathis to block without hitting anyone.
+                  Seated safely in SUV (cannot hit protesters). Car police stepped out with shields &amp; lathis.
                 </div>
               )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] text-slate-300 tabular-nums border-y border-slate-800/80 py-1">
+                <span>
+                  Pressure:{' '}
+                  <strong className={sec.crowdPressure >= 65 ? 'text-emerald-400' : sec.crowdPressure >= 30 ? 'text-amber-400' : 'text-rose-400'}>
+                    {Math.round(sec.crowdPressure)}/100
+                  </strong>
+                </span>
+                <span className="capitalize">Mood: {activeProtest.personality}</span>
+                <span>Police: {Math.round(sec.policeStrength)}/100</span>
+              </div>
 
               {activeProtest.againstPlayer ? (
                 <div className="space-y-1.5">
@@ -466,37 +574,100 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <ShieldAlert className="w-3.5 h-3.5" />
                   Call Mumbai Police Squad
                 </button>
-              ) : activeProtest.currentOrder === 'military_protection' ? (
-                <div className="p-2 rounded-lg bg-emerald-950/85 border border-emerald-500/60 text-[10px] sm:text-[11px] text-emerald-100 font-medium flex items-center gap-2">
-                  <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>
-                    Military Convoy deployed — escorting {activeProtest.crowdCount} protesters clear safely!
-                  </span>
-                </div>
-              ) : activeProtest.currentOrder === 'lathi_charge' ? (
-                <div className="p-2 rounded-lg bg-rose-950/80 border border-rose-500/50 text-[10px] sm:text-[11px] text-rose-100 font-medium flex items-center gap-2">
-                  <Gavel className="w-4 h-4 text-rose-400 shrink-0" />
-                  <span>Police Lathi Charge active (-11% Trust, -7.5 Next Poll).</span>
-                </div>
-              ) : activeProtest.currentOrder === 'dialogue' ? (
-                <div className="p-2 rounded-lg bg-emerald-950/80 border border-emerald-500/50 text-[10px] sm:text-[11px] text-emerald-100 font-medium flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Peaceful talks accepted — crowd dispersing calmly (+2.5 Next Poll).</span>
-                </div>
               ) : (
-                <div className="space-y-1">
-                  <div className="grid grid-cols-1 gap-1">
-                    <button
-                      onClick={onCallMilitary}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-lime-950/80 hover:bg-lime-900/80 border border-lime-500/60 text-[11px] sm:text-xs text-lime-100 flex items-center justify-between cursor-pointer"
-                    >
-                      <span className="font-bold flex items-center gap-1.5">
-                        <ShieldAlert className="w-3.5 h-3.5 text-lime-400" />
-                        Call Military Protection
+                <div className="space-y-1.5">
+                  {/* Live Switchable Police Response Level (Low / Medium / High) */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['low', 'medium', 'high'] as PoliceResponseLevel[]).map((lvl) => (
+                      <button
+                        key={lvl}
+                        onClick={() => onPoliceResponseLevel(lvl)}
+                        className={`py-1 px-1.5 rounded text-[10px] font-bold uppercase cursor-pointer border ${
+                          activeProtest.responseLevel === lvl
+                            ? lvl === 'high'
+                              ? 'bg-rose-600 border-rose-400 text-white'
+                              : lvl === 'medium'
+                              ? 'bg-amber-500 border-amber-300 text-slate-950'
+                              : 'bg-sky-600 border-sky-400 text-white'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {lvl} Resp
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Convoy Surround Options A-F */}
+                  {activeProtest.surroundCar && (
+                    <div className="grid grid-cols-2 gap-1 text-[10px]">
+                      <button
+                        onClick={() => onConvoyOption('additional_police')}
+                        className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300 font-semibold text-left cursor-pointer"
+                      >
+                        A. +Police Squad
+                      </button>
+                      <button
+                        onClick={() => onConvoyOption('convoy_protection')}
+                        className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 font-semibold text-left cursor-pointer"
+                      >
+                        B. Convoy Guard
+                      </button>
+                      <button
+                        onClick={() => onConvoyOption('military_assistance')}
+                        className="px-2 py-1 rounded bg-lime-950/80 hover:bg-lime-900 border border-lime-500/50 text-lime-200 font-semibold text-left cursor-pointer"
+                      >
+                        C. Military ({sec.securityPerimeterM}m)
+                      </button>
+                      <button
+                        onClick={() => onConvoyOption('negotiate')}
+                        className="px-2 py-1 rounded bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/50 text-emerald-200 font-semibold text-left cursor-pointer"
+                      >
+                        D. Negotiate
+                      </button>
+                      <button
+                        onClick={() => onConvoyOption('alternative_exit')}
+                        className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-left cursor-pointer"
+                      >
+                        E. Alt Exit Route
+                      </button>
+                      <button
+                        onClick={() => onConvoyOption('wait_controlled')}
+                        className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-left cursor-pointer"
+                      >
+                        F. Wait Secured
+                      </button>
+                    </div>
+                  )}
+
+                  {activeProtest.currentOrder === 'military_protection' ? (
+                    <div className="p-2 rounded-lg bg-emerald-950/85 border border-emerald-500/60 text-[10px] sm:text-[11px] text-emerald-100 font-medium flex items-center gap-2">
+                      <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>
+                        Military Square ({sec.securityPerimeterM}m) active — holding {activeProtest.crowdCount} protesters outside perimeter!
                       </span>
-                      <span className="text-[10px] text-lime-300 font-semibold">Safe Escort</span>
-                    </button>
-                    {!activeProtest.surroundCar && (
+                    </div>
+                  ) : activeProtest.currentOrder === 'lathi_charge' ? (
+                    <div className="p-2 rounded-lg bg-rose-950/80 border border-rose-500/50 text-[10px] sm:text-[11px] text-rose-100 font-medium flex items-center gap-2">
+                      <Gavel className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>High Response Lathi Charge active (-11% Trust, HR &amp; Court review).</span>
+                    </div>
+                  ) : activeProtest.currentOrder === 'dialogue' ? (
+                    <div className="p-2 rounded-lg bg-emerald-950/80 border border-emerald-500/50 text-[10px] sm:text-[11px] text-emerald-100 font-medium flex items-center gap-2">
+                      <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>Peaceful talks accepted — crowd dispersing calmly (+2.5 Next Poll).</span>
+                    </div>
+                  ) : !activeProtest.surroundCar ? (
+                    <div className="grid grid-cols-1 gap-1">
+                      <button
+                        onClick={onCallMilitary}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg bg-lime-950/80 hover:bg-lime-900/80 border border-lime-500/60 text-[11px] sm:text-xs text-lime-100 flex items-center justify-between cursor-pointer"
+                      >
+                        <span className="font-bold flex items-center gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5 text-lime-400" />
+                          Call Military Protection
+                        </span>
+                        <span className="text-[10px] text-lime-300 font-semibold">Emergency Auth</span>
+                      </button>
                       <button
                         onClick={() => onPoliceOrder('cordon')}
                         className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] sm:text-xs text-slate-100 flex items-center justify-between cursor-pointer"
@@ -507,28 +678,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         </span>
                         <span className="text-[10px] text-slate-400">-0.8% Trust</span>
                       </button>
-                    )}
-                    <button
-                      onClick={() => onPoliceOrder('dialogue')}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-600/50 text-[11px] sm:text-xs text-emerald-100 flex items-center justify-between cursor-pointer"
-                    >
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
-                        Peaceful Talks (₹4 Cr)
-                      </span>
-                      <span className="text-[10px] text-emerald-300 font-semibold">+2.5 Poll</span>
-                    </button>
-                    <button
-                      onClick={() => onPoliceOrder('lathi_charge')}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 border border-rose-400/60 text-[11px] sm:text-xs text-white flex items-center justify-between cursor-pointer"
-                    >
-                      <span className="font-bold flex items-center gap-1.5">
-                        <Gavel className="w-3.5 h-3.5 text-amber-200" />
-                        Lathi Charge (Hit Crowd)
-                      </span>
-                      <span className="text-[10px] text-amber-200 font-bold">-7.5 Poll</span>
-                    </button>
-                  </div>
+                      <button
+                        onClick={() => onPoliceOrder('dialogue')}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-600/50 text-[11px] sm:text-xs text-emerald-100 flex items-center justify-between cursor-pointer"
+                      >
+                        <span className="font-semibold flex items-center gap-1.5">
+                          <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                          Peaceful Talks (₹4 Cr)
+                        </span>
+                        <span className="text-[10px] text-emerald-300 font-semibold">+2.5 Poll</span>
+                      </button>
+                      <button
+                        onClick={() => onPoliceOrder('lathi_charge')}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 border border-rose-400/60 text-[11px] sm:text-xs text-white flex items-center justify-between cursor-pointer"
+                      >
+                        <span className="font-bold flex items-center gap-1.5">
+                          <Gavel className="w-3.5 h-3.5 text-amber-200" />
+                          Lathi Charge (High Resp)
+                        </span>
+                        <span className="text-[10px] text-amber-200 font-bold">-7.5 Poll</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               )}
               <div className="text-[9px] text-slate-500 sm:hidden">Slide card left/right to hide</div>
@@ -622,79 +793,102 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
         </div>
 
-        {/* Top-Right Utility Controls */}
-        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 relative">
-          <div className="relative">
+        {/* Top-Right Utility Controls + Live Tactical Minimap */}
+        <div className="pointer-events-auto flex flex-col items-end gap-2 relative">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+            <div className="relative">
+              <button
+                onClick={() => setTeleportOpen((v) => !v)}
+                className="px-2.5 sm:px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden sm:inline">Locations</span>
+              </button>
+              {teleportOpen && (
+                <div className="absolute right-0 mt-2 w-64 bg-slate-950 border border-slate-800 rounded-xl p-2 shadow-2xl space-y-1 z-30">
+                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Mumbai Civic Landmarks</div>
+                  {[
+                    { id: 'zone_party_hq', label: `${playerParty.shortName} Party HQ` },
+                    { id: 'zone_living_bungalow', label: 'Official Sea-View Living Bungalow' },
+                    { id: 'zone_vidhan', label: 'Vidhan Bhavan (Assembly)' },
+                    { id: 'zone_mantralaya', label: 'Mantralaya Secretariat' },
+                    { id: 'zone_bmc', label: 'BMC Headquarters' },
+                    { id: 'zone_maidan', label: 'Azad Maidan Rally Ground' },
+                    { id: 'zone_mla_office', label: 'MLA / MP Constituency Office' },
+                    { id: 'zone_opposition_hq', label: 'Opposition Party HQ' },
+                  ].map((loc) => (
+                    <button
+                      key={loc.id}
+                      onClick={() => {
+                        onTeleportLandmark(loc.id);
+                        setTeleportOpen(false);
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-md text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    >
+                      {loc.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <button
-              onClick={() => setTeleportOpen((v) => !v)}
-              className="px-2.5 sm:px-3 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={() => setShowMinimap((v) => !v)}
+              className={`p-2 sm:px-2.5 sm:py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                showMinimap
+                  ? 'bg-slate-900 border-emerald-500/50 text-emerald-300'
+                  : 'bg-slate-950/90 hover:bg-slate-800 border-slate-800 text-slate-300'
+              }`}
+              title="Toggle 2D Tactical Radar"
             >
-              <MapPin className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Locations</span>
+              <Radar className="w-4 h-4" />
+              <span className="hidden md:inline">Radar</span>
             </button>
-            {teleportOpen && (
-              <div className="absolute right-0 mt-2 w-60 bg-slate-950 border border-slate-800 rounded-xl p-2 shadow-2xl space-y-1 z-30">
-                <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Mumbai Civic Landmarks</div>
-                {[
-                  { id: 'zone_party_hq', label: `${playerParty.shortName} Party HQ` },
-                  { id: 'zone_living_bungalow', label: 'Official Sea-View Living Bungalow' },
-                  { id: 'zone_vidhan', label: 'Vidhan Bhavan (Assembly)' },
-                  { id: 'zone_mantralaya', label: 'Mantralaya Secretariat' },
-                  { id: 'zone_bmc', label: 'BMC Headquarters' },
-                  { id: 'zone_maidan', label: 'Azad Maidan Rally Ground' },
-                ].map((loc) => (
-                  <button
-                    key={loc.id}
-                    onClick={() => {
-                      onTeleportLandmark(loc.id);
-                      setTeleportOpen(false);
-                    }}
-                    className="w-full text-left px-2.5 py-2 rounded-md text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
-                  >
-                    {loc.label}
-                  </button>
-                ))}
-              </div>
-            )}
+
+            <button
+              onClick={onToggleTouchControls}
+              className={`p-2 sm:px-2.5 sm:py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                touchControlsEnabled
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                  : 'bg-slate-950/90 hover:bg-slate-800 border-slate-800 text-slate-200'
+              }`}
+              title="Toggle Mobile Touch Joystick Controls"
+            >
+              <Gamepad2 className="w-4 h-4" />
+              <span className="hidden md:inline">Touch Pad</span>
+            </button>
+
+            <button
+              onClick={onQuickSave}
+              className="p-2 sm:px-3 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              title="Quick Save"
+            >
+              <Save className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">Save</span>
+            </button>
+
+            <button
+              onClick={onToggleMute}
+              className="p-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-slate-200 cursor-pointer"
+              title={muted ? 'Unmute Sound' : 'Mute Sound'}
+            >
+              {muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
+            </button>
+
+            <button
+              onClick={() => onOpenPanel('pause')}
+              className="p-2 sm:px-3 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Pause className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Menu</span>
+            </button>
           </div>
 
-          <button
-            onClick={onToggleTouchControls}
-            className={`p-2 sm:px-2.5 sm:py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              touchControlsEnabled
-                ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
-                : 'bg-slate-950/90 hover:bg-slate-800 border-slate-800 text-slate-200'
-            }`}
-            title="Toggle Mobile Touch Joystick Controls"
-          >
-            <Gamepad2 className="w-4 h-4" />
-            <span className="hidden md:inline">Touch Pad</span>
-          </button>
-
-          <button
-            onClick={onQuickSave}
-            className="p-2 sm:px-3 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            title="Quick Save"
-          >
-            <Save className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="hidden sm:inline">Save</span>
-          </button>
-
-          <button
-            onClick={onToggleMute}
-            className="p-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-slate-200 cursor-pointer"
-            title={muted ? 'Unmute Sound' : 'Mute Sound'}
-          >
-            {muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
-          </button>
-
-          <button
-            onClick={() => onOpenPanel('pause')}
-            className="p-2 sm:px-3 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Pause className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Menu</span>
-          </button>
+          {showMinimap && !activePanel && state.worldZone === 'mumbai_city' && (
+            <div className="hidden sm:block">
+              <TacticalMinimap snapshot={mapSnapshot} compact />
+            </div>
+          )}
         </div>
       </div>
 
@@ -1044,6 +1238,60 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </button>
 
             <button
+              onClick={() => onOpenPanel('security_dashboard')}
+              className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                activePanel === 'security_dashboard'
+                  ? 'bg-emerald-500 text-slate-950 font-semibold'
+                  : 'text-emerald-300 hover:bg-slate-800'
+              }`}
+              title="Security & Political Command Dashboard (Crowd Pressure, Military Perimeter, HQ Security & 3D Graphics)"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              Security ({Math.round(sec.crowdPressure)}%)
+            </button>
+
+            <button
+              onClick={() => onOpenPanel('emergency_meeting')}
+              className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                activePanel === 'emergency_meeting'
+                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  : dissatisfiedCount >= 20
+                  ? 'bg-rose-950/80 text-rose-200 border border-rose-500/60 hover:bg-rose-900'
+                  : 'text-amber-300 hover:bg-slate-800'
+              }`}
+              title="Dissatisfied MLA/MP Crisis Summit & Rebellion Resolution (5/10/15/20+ Tiers)"
+            >
+              <Users className="w-3.5 h-3.5" />
+              Crisis Meet ({dissatisfiedCount}/20)
+            </button>
+
+            <button
+              onClick={() => onOpenPanel('corruption_console')}
+              className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                activePanel === 'corruption_console'
+                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  : 'text-sky-300 hover:bg-slate-800'
+              }`}
+              title="MLA/MP Corruption Dossiers, 3D Office Visit & Police Commissioner Desk"
+            >
+              <Scale className="w-3.5 h-3.5" />
+              Corruption ({activeCorruptionCount})
+            </button>
+
+            <button
+              onClick={() => onOpenPanel('opposition_hq')}
+              className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                activePanel === 'opposition_hq' || state.phase === 'opposition'
+                  ? 'bg-rose-600 text-white font-semibold'
+                  : 'text-slate-200 hover:bg-slate-800'
+              }`}
+              title="Opposition Party HQ, Shadow Cabinet, Protests & Comeback Elections"
+            >
+              <Landmark className="w-3.5 h-3.5" />
+              Opposition HQ
+            </button>
+
+            <button
               onClick={() => onOpenPanel('comms', 'social')}
               className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                 activePanel === 'comms' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-sky-300 hover:bg-slate-800'
@@ -1055,6 +1303,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
       </div>
+
+      {/* Security Containment Collapse Recovery Modal */}
+      {sec.securityCollapseGameOver && (
+        <div className="fixed inset-0 z-50 pointer-events-auto bg-slate-950/92 flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-xl bg-slate-950 border border-rose-500/70 p-6 space-y-4 text-center shadow-2xl">
+            <div className="w-12 h-12 rounded-full bg-rose-950 border border-rose-500/60 flex items-center justify-center mx-auto">
+              <ShieldAlert className="w-6 h-6 text-rose-400" />
+            </div>
+            <h3 className="text-lg font-extrabold text-white">Security Containment Collapsed (0/100)</h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {sec.securityCollapseReason ||
+                'Crowd containment fell to 0/100 during intense street agitation. VIP armored convoy and security detail require emergency medical evacuation.'}
+            </p>
+            <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <div className="text-slate-400">Vehicle Integrity</div>
+                <div className="font-bold text-rose-400">{sec.vehicleHealth}%</div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <div className="text-slate-400">VIP Health</div>
+                <div className="font-bold text-rose-400">{sec.playerHealth}%</div>
+              </div>
+            </div>
+            <button
+              onClick={onRecoverSecurityCollapse}
+              className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer"
+            >
+              Emergency Medical Evacuation &amp; Rebuild Security
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

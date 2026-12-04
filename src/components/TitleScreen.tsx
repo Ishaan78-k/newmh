@@ -41,6 +41,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [homeDistrict, setHomeDistrict] = useState('Mumbai City');
   const [bmcWardCount, setBmcWardCount] = useState(227);
   const [initialElectionType, setInitialElectionType] = useState<ElectionType>('vidhan_sabha');
+  const [startAsChiefMinister, setStartAsChiefMinister] = useState(false);
 
   const playableExistingParties = INITIAL_PARTIES.filter((p) => !p.isIndependentGroup);
   const latestSave = saveSlots[0];
@@ -60,6 +61,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       homeDistrict,
       bmcWardCount,
       initialElectionType,
+      startAsChiefMinister,
     });
   };
 
@@ -348,6 +350,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <option value="vidhan_sabha">Maharashtra Vidhan Sabha (288)</option>
                   <option value="lok_sabha">Maharashtra Lok Sabha (48)</option>
                   <option value="bmc">BMC Municipal Wards ({bmcWardCount})</option>
+                  <option value="municipal_corp">Municipal Corporations (120)</option>
+                  <option value="municipal_council">Municipal Councils (45)</option>
                 </select>
               </div>
               <div>
@@ -362,6 +366,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 />
               </div>
             </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-900/90 border border-slate-800 hover:border-amber-500/50 cursor-pointer text-xs">
+              <input
+                type="checkbox"
+                checked={startAsChiefMinister}
+                onChange={(e) => setStartAsChiefMinister(e.target.checked)}
+                className="mt-0.5 accent-amber-500"
+              />
+              <div>
+                <div className="font-bold text-amber-300">
+                  Start as Sworn-In Chief Minister (Instant Crisis &amp; Governance Simulation)
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Begin Day 1 inside a sworn-in 288-MLA Mantralaya Cabinet with 22 dissatisfied representatives, active corruption dossiers, and Z+ security enabled immediately.
+                </div>
+              </div>
+            </label>
 
             <div className="flex items-center justify-end gap-3 pt-2">
               <button

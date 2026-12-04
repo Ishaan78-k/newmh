@@ -15,6 +15,7 @@ import {
   createHumanCharacter,
   HumanActionMode,
   HumanRig,
+  setPoliceRiotGear,
 } from './characters';
 import {
   createAsphaltTexture,
@@ -24,14 +25,27 @@ import {
   createPavementTexture,
   createPoliceUniformTexture,
 } from './textures';
-import { animateVehicleRig, createMumbaiPoliceThar, createVehicleAssetPack, VehicleRig } from './vehicles';
+import {
+  animateVehicleRig,
+  applyVehicleDamageState,
+  createMumbaiPoliceThar,
+  createSpecialEmergencyVehicle,
+  createVehicleAssetPack,
+  setSpecialRearDoorsOpen,
+  setVehicleDoorsOpen,
+  VehicleRig,
+} from './vehicles';
 import {
   ActiveProtestState,
   CriminalOffenseType,
+  CrowdPersonality,
+  GraphicsQuality,
   InfrastructureProject,
   InfrastructureProjectId,
   InteractiveTargetInfo,
   ProtestLocationId,
+  SecurityTelemetryState,
+  WorldMapSnapshot,
   WorldZone,
 } from '../types/game';
 
@@ -135,6 +149,15 @@ export interface WorldCallbacks {
   ) => void;
   onCriminalProtestEscalated?: () => void;
   onSummonedLeaderArrived?: (leaderName: string) => void;
+  onArrestSequenceStateChange?: (
+    info: {
+      active: boolean;
+      politicianName: string;
+      houseRole: string;
+      amountCr: number;
+      stageLabel: string;
+    } | null
+  ) => void;
   onWebGLContextError: (msg: string) => void;
 }
 
@@ -148,12 +171,17 @@ const _mouseNdc = new THREE.Vector2();
 const _targetPos = new THREE.Vector3();
 const _deltaVec = new THREE.Vector3();
 const _doorPos = new THREE.Vector3();
+const _arrestCamAnchor = new THREE.Vector3(42.8, 0, 41.0);
 
 const PROTEST_ANCHORS: Record<ProtestLocationId, THREE.Vector3> = {
   vidhan_bhavan: new THREE.Vector3(-17, 0, -4.8),
   mantralaya: new THREE.Vector3(-17, 0, 17.8),
   bmc: new THREE.Vector3(18, 0, 17.5),
   party_hq: new THREE.Vector3(18, 0, -5.0),
+  residence: new THREE.Vector3(-20.5, 0, 35.8),
+  mla_office: new THREE.Vector3(44.5, 0, 41.0),
+  rally_ground: new THREE.Vector3(20, 0, 44.5),
+  opposition_hq: new THREE.Vector3(44.5, 0, 48.0),
 };
 
 const TRAIL_CAPACITY = 240;
@@ -190,8 +218,11 @@ export class MumbaiWorldEngine {
   private seaUniforms!: { uTime: { value: number } };
   private infrastructureNodes!: Record<InfrastructureProjectId, InfraNodePair>;
   private metroTrainGroup!: THREE.Group;
+  private setCompoundSecurityVisuals!: (residenceClosed: boolean, hqClosed: boolean, cctvActive: boolean) => void;
   private metroCompleted = false;
   private maxAniso = 4;
+  private sunLight!: THREE.DirectionalLight;
+  private graphicsQuality: GraphicsQuality = 'high';
 
   private currentZone: WorldZone = 'mumbai_city';
   private titlePanMode = true;
@@ -226,17 +257,82 @@ export class MumbaiWorldEngine {
   // 8-Officer Police Security Escort Squad (gathers around player on car exit)
   private escortSquad: SecurityOfficerActor[] = [];
 
-  // Protest Crowd (100 max), Riot Lathi Police Squad (12), & Military Protection Convoy (2 Armored Vehicles + 12 Soldiers)
+  // Protest Crowd (100 max), Riot Lathi Police Squad (12), Journalists (3), & Military Protection Convoy (2 Armored Vehicles + 12 Soldiers)
   private protesters: ProtesterActor[] = [];
   private riotPolice: RiotPoliceActor[] = [];
+  private journalists: { rig: HumanRig; position: THREE.Vector3; offset: THREE.Vector3; phase: number }[] = [];
+  private dissatisfiedMlas3D: { rig: HumanRig; phase: number }[] = [];
   private militaryVehicles: MilitaryVehicleActor[] = [];
   private militarySoldiers: MilitarySoldierActor[] = [];
+  private perimeterSquareGroup!: THREE.Group;
+  private perimeterLineMat!: THREE.LineBasicMaterial;
+  private securityTelemetry: SecurityTelemetryState | null = null;
   private activeProtest: ActiveProtestState | null = null;
   private protestCenter = new THREE.Vector3(-17, 0, -4.8);
   private protestOrderTimer = 0;
+  private militaryDeployTimer = 0;
+  private policeDoorExitTimer = 0;
   private protestDispersedNotified = false;
   private criminalProtestTimer = 0;
   private criminalEscalatedNotified = false;
+
+  // Medium Response Steel Barricades & Varun Water Cannon Truck
+  private policeBarricades: { group: THREE.Group; position: THREE.Vector3; yaw: number }[] = [];
+  private waterCannonRig!: VehicleRig;
+  private waterCannonPos = new THREE.Vector3();
+  private waterCannonStart = new THREE.Vector3();
+  private waterCannonTarget = new THREE.Vector3();
+  private waterCannonYaw = 0;
+  private waterCannonProgress = 0;
+  private prevResponseLevel = 'low';
+
+  // 108 Emergency Medical Ambulance + 2 Paramedics + Stretcher + Casualty Rescue State Machine
+  private ambulanceRig!: VehicleRig;
+  private ambulanceState:
+    | 'idle'
+    | 'driving_in'
+    | 'opening_doors'
+    | 'walking_to_patient'
+    | 'treating_loading'
+    | 'returning_to_van'
+    | 'departing' = 'idle';
+  private ambulanceTimer = 0;
+  private ambulancePos = new THREE.Vector3();
+  private ambulanceStart = new THREE.Vector3();
+  private ambulanceTarget = new THREE.Vector3();
+  private ambulanceExitTarget = new THREE.Vector3();
+  private ambulanceYaw = 0;
+  private paramedics: { rig: HumanRig; position: THREE.Vector3; yaw: number; phase: number }[] = [];
+  private stretcherGroup!: THREE.Group;
+  private stretcherPatientRig!: HumanRig;
+  private ambulanceCasualtyRig!: HumanRig;
+  private casualtyPos = new THREE.Vector3();
+  private lastDispatchedInjuryCount = 0;
+
+  // Full Visual 3D Arrest Sequence at MLA/MP Office
+  private arrestState:
+    | 'idle'
+    | 'van_arriving'
+    | 'officers_approaching'
+    | 'cuffing_warrant'
+    | 'escorting_to_van'
+    | 'boarding_and_departing' = 'idle';
+  private arrestTimer = 0;
+  private arrestSuspectName = '';
+  private arrestHouseRole = 'MLA';
+  private arrestAmountCr = 0;
+  private arrestPoliceVan!: VehicleRig;
+  private arrestVanPos = new THREE.Vector3();
+  private arrestVanStart = new THREE.Vector3();
+  private arrestVanPark = new THREE.Vector3();
+  private arrestVanExit = new THREE.Vector3();
+  private arrestVanYaw = 0;
+  private arrestAccusedRig!: HumanRig;
+  private arrestAccusedPos = new THREE.Vector3();
+  private arrestAccusedYaw = 0;
+  private arrestOfficers: { rig: HumanRig; pos: THREE.Vector3; yaw: number; phase: number }[] = [];
+  private arrestWarrantMesh!: THREE.Mesh;
+  private lastArrestStageSent = '';
 
   // Player Combat & Accident Cooldown
   private playerStrikeTimer = 0;
@@ -388,6 +484,7 @@ export class MumbaiWorldEngine {
     sun.shadow.camera.bottom = -d;
     sun.shadow.bias = -0.0005;
     sun.shadow.normalBias = 0.02;
+    this.sunLight = sun;
     this.scene.add(sun);
 
     const rim = new THREE.DirectionalLight('#93C5FD', 0.45);
@@ -419,6 +516,7 @@ export class MumbaiWorldEngine {
     this.seaUniforms = city.seaUniforms;
     this.infrastructureNodes = city.infrastructureNodes;
     this.metroTrainGroup = city.metroTrainGroup;
+    this.setCompoundSecurityVisuals = city.setCompoundSecurityVisuals;
     this.scene.add(this.cityGroup);
 
     const hq = buildPartyHqInterior(this.maxAniso, '#F97316', 'MJP');
@@ -497,12 +595,23 @@ export class MumbaiWorldEngine {
     }
 
     if (!this.isSoftwareGl) {
-      // Temporarily show one representative of each hidden riot/military actor so Three.js pre-compiles shaders upfront
+      // Temporarily show one representative of each hidden riot/military/medical actor so Three.js pre-compiles shaders upfront
       const sampleProtester = this.protesters[0]?.rig.group;
       const sampleRiot = this.riotPolice[0]?.rig.group;
       const sampleSoldier = this.militarySoldiers[0]?.rig.group;
       const sampleMilVeh = this.militaryVehicles[0]?.rig.group;
-      const hiddenSamples = [sampleProtester, sampleRiot, sampleSoldier, sampleMilVeh].filter(Boolean) as THREE.Group[];
+      const sampleWater = this.waterCannonRig?.group;
+      const sampleAmb = this.ambulanceRig?.group;
+      const sampleParamedic = this.paramedics[0]?.rig.group;
+      const hiddenSamples = [
+        sampleProtester,
+        sampleRiot,
+        sampleSoldier,
+        sampleMilVeh,
+        sampleWater,
+        sampleAmb,
+        sampleParamedic,
+      ].filter(Boolean) as THREE.Group[];
       hiddenSamples.forEach((g) => {
         g.visible = true;
       });
@@ -621,6 +730,7 @@ export class MumbaiWorldEngine {
     }
 
     for (let i = 0; i < 100; i++) {
+      const carriesLathi = i % 5 === 4;
       const rig = createHumanCharacter({
         archetype: 'protester',
         shirtColor: shirtPalette[i % shirtPalette.length],
@@ -628,7 +738,8 @@ export class MumbaiWorldEngine {
         trouserColor: i % 2 === 0 ? '#1E293B' : '#334155',
         skinColor: i % 3 === 0 ? '#C68B59' : '#D4A373',
         scarfColor: bandPalette[i % bandPalette.length],
-        hasPlacard: i % 3 === 0 || i < 8,
+        hasPlacard: !carriesLathi && (i % 3 === 0 || i < 8),
+        hasHeldLathi: carriesLathi,
         scale: 1.05 + (i % 3) * 0.03,
         disableCastShadow: i >= 8,
         materialCache: this.charMatCache,
@@ -731,6 +842,233 @@ export class MumbaiWorldEngine {
         startOffset: new THREE.Vector3(Math.cos(rAngle) * 16.5, 0, Math.sin(rAngle) * 16.5),
       });
     }
+
+    // Dynamic 3D Military & Police Protective Square Perimeter Overlay (100m -> 10m)
+    this.perimeterSquareGroup = new THREE.Group();
+    const sqPts = [
+      new THREE.Vector3(-1, 0.16, -1),
+      new THREE.Vector3(1, 0.16, -1),
+      new THREE.Vector3(1, 0.16, 1),
+      new THREE.Vector3(-1, 0.16, 1),
+    ];
+    const sqGeo = new THREE.BufferGeometry().setFromPoints(sqPts);
+    this.perimeterLineMat = new THREE.LineBasicMaterial({ color: '#10B981', transparent: true, opacity: 0.9 });
+    const sqLoop = new THREE.LineLoop(sqGeo, this.perimeterLineMat);
+    this.perimeterSquareGroup.add(sqLoop);
+    [
+      [-1, -1],
+      [1, -1],
+      [1, 1],
+      [-1, 1],
+    ].forEach(([cx, cz]) => {
+      const bollard = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.08, 0.9, 8),
+        new THREE.MeshBasicMaterial({ color: '#F59E0B' })
+      );
+      bollard.position.set(cx, 0.45, cz);
+      this.perimeterSquareGroup.add(bollard);
+    });
+    this.perimeterSquareGroup.visible = false;
+    this.cityGroup.add(this.perimeterSquareGroup);
+
+    // 3 Broadcast Journalists with Cameras (covering protests & corruption scenes)
+    const jOffsets = [
+      new THREE.Vector3(7.5, 0, 5.5),
+      new THREE.Vector3(-7.5, 0, 6.0),
+      new THREE.Vector3(5.2, 0, -6.5),
+    ];
+    jOffsets.forEach((off, idx) => {
+      const rig = createHumanCharacter({
+        archetype: 'journalist',
+        shirtColor: '#F8FAFC',
+        jacketColor: '#1E3A8A',
+        trouserColor: '#0F172A',
+        skinColor: idx % 2 === 0 ? '#D4A373' : '#C68B59',
+        scale: 1.07,
+        disableCastShadow: true,
+        materialCache: this.charMatCache,
+        shadowTexture: shadowTex,
+      });
+      rig.group.visible = false;
+      this.cityGroup.add(rig.group);
+      this.journalists.push({
+        rig,
+        position: new THREE.Vector3(),
+        offset: off,
+        phase: idx * 1.1,
+      });
+    });
+
+    // 8 Movable Mumbai Police Steel Street Barricades (yellow/blue)
+    const barYellowMat = new THREE.MeshStandardMaterial({ color: '#FACC15', roughness: 0.48 });
+    const barBlueMat = new THREE.MeshStandardMaterial({ color: '#1E3A8A', roughness: 0.52 });
+    const barSteelMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.4, metalness: 0.65 });
+    for (let b = 0; b < 8; b++) {
+      const bGroup = new THREE.Group();
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.24, 0.1), barYellowMat);
+      topRail.position.y = 0.92;
+      const midRail = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.2, 0.1), barBlueMat);
+      midRail.position.y = 0.56;
+      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.04, 0.55), barSteelMat);
+      legL.position.set(-0.74, 0.52, 0);
+      const legR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.04, 0.55), barSteelMat);
+      legR.position.set(0.74, 0.52, 0);
+      bGroup.add(topRail, midRail, legL, legR);
+      bGroup.visible = false;
+      this.cityGroup.add(bGroup);
+      this.policeBarricades.push({ group: bGroup, position: new THREE.Vector3(), yaw: 0 });
+    }
+
+    // Varun Police Water Cannon Riot Van (Medium Response Crowd Control)
+    this.waterCannonRig = createSpecialEmergencyVehicle(vehiclePack, 'water_cannon');
+    this.waterCannonRig.group.visible = false;
+    this.cityGroup.add(this.waterCannonRig.group);
+
+    // 108 Emergency Medical Ambulance + 2 Paramedics + Stretcher + Casualty Rescue Actor
+    this.ambulanceRig = createSpecialEmergencyVehicle(vehiclePack, 'ambulance');
+    this.ambulanceRig.group.visible = false;
+    this.cityGroup.add(this.ambulanceRig.group);
+
+    for (let pm = 0; pm < 2; pm++) {
+      const rig = createHumanCharacter({
+        archetype: 'paramedic',
+        shirtColor: '#F8FAFC',
+        jacketColor: '#0284C7',
+        trouserColor: '#0F172A',
+        skinColor: pm === 0 ? '#D4A373' : '#C68B59',
+        scale: 1.08,
+        disableCastShadow: true,
+        materialCache: this.charMatCache,
+        shadowTexture: shadowTex,
+      });
+      rig.group.visible = false;
+      this.cityGroup.add(rig.group);
+      this.paramedics.push({ rig, position: new THREE.Vector3(), yaw: 0, phase: pm * 0.8 });
+    }
+
+    this.stretcherGroup = new THREE.Group();
+    const strFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(0.76, 0.08, 1.88),
+      new THREE.MeshStandardMaterial({ color: '#94A3B8', metalness: 0.7, roughness: 0.3 })
+    );
+    strFrame.position.y = 0.62;
+    const strBed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.1, 1.78),
+      new THREE.MeshStandardMaterial({ color: '#EA580C', roughness: 0.65 })
+    );
+    strBed.position.y = 0.69;
+    const strLegs = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.58, 1.25),
+      new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.5, roughness: 0.5 })
+    );
+    strLegs.position.y = 0.3;
+    this.stretcherGroup.add(strFrame, strBed, strLegs);
+    this.stretcherGroup.visible = false;
+    this.cityGroup.add(this.stretcherGroup);
+
+    this.stretcherPatientRig = createHumanCharacter({
+      archetype: 'protester',
+      shirtColor: '#E2E8F0',
+      jacketColor: '#334155',
+      trouserColor: '#1E293B',
+      skinColor: '#C68B59',
+      scarfColor: '#EF4444',
+      scale: 1.0,
+      disableCastShadow: true,
+      materialCache: this.charMatCache,
+      shadowTexture: shadowTex,
+    });
+    // Position lying flat on top of stretcher bed
+    this.stretcherPatientRig.group.rotation.x = -Math.PI / 2;
+    this.stretcherPatientRig.group.position.set(0, 0.88, -0.78);
+    this.stretcherPatientRig.group.visible = false;
+    this.stretcherGroup.add(this.stretcherPatientRig.group);
+
+    this.ambulanceCasualtyRig = createHumanCharacter({
+      archetype: 'protester',
+      shirtColor: '#E2E8F0',
+      jacketColor: '#334155',
+      trouserColor: '#1E293B',
+      skinColor: '#C68B59',
+      scarfColor: '#EF4444',
+      scale: 1.05,
+      disableCastShadow: true,
+      materialCache: this.charMatCache,
+      shadowTexture: shadowTex,
+    });
+    this.ambulanceCasualtyRig.group.visible = false;
+    this.cityGroup.add(this.ambulanceCasualtyRig.group);
+
+    // Full 3D Corruption Arrest Scene Actors (Police Thar SUV + Accused Politician + 3 Arrest Officers + Warrant)
+    this.arrestPoliceVan = createMumbaiPoliceThar(vehiclePack, 'police', '#F97316', this.isSoftwareGl);
+    this.arrestPoliceVan.group.visible = false;
+    this.cityGroup.add(this.arrestPoliceVan.group);
+
+    this.arrestAccusedRig = createHumanCharacter({
+      archetype: 'politician',
+      shirtColor: '#F8FAFC',
+      jacketColor: '#1E293B',
+      trouserColor: '#F8FAFC',
+      skinColor: '#D4A373',
+      scarfColor: '#EA580C',
+      hasMustache: true,
+      scale: 1.12,
+      disableCastShadow: true,
+      materialCache: this.charMatCache,
+      shadowTexture: shadowTex,
+    });
+    this.arrestAccusedRig.group.visible = false;
+    this.cityGroup.add(this.arrestAccusedRig.group);
+
+    this.arrestWarrantMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.26, 0.03, 0.34),
+      new THREE.MeshStandardMaterial({ color: '#FEF3C7', roughness: 0.4 })
+    );
+    this.arrestWarrantMesh.visible = false;
+
+    for (let ao = 0; ao < 3; ao++) {
+      const rig = createHumanCharacter({
+        archetype: 'police_officer',
+        shirtColor: '#141923',
+        jacketColor: '#141923',
+        trouserColor: '#0F131C',
+        skinColor: ao % 2 === 0 ? '#B87A4B' : '#C68B59',
+        uniformTexture: uniformTex,
+        scale: 1.14,
+        disableCastShadow: true,
+        materialCache: this.charMatCache,
+        shadowTexture: shadowTex,
+      });
+      if (ao === 0) {
+        this.arrestWarrantMesh.position.set(0, -0.25, 0.2);
+        rig.rightElbow.add(this.arrestWarrantMesh);
+      }
+      rig.group.visible = false;
+      this.cityGroup.add(rig.group);
+      this.arrestOfficers.push({ rig, pos: new THREE.Vector3(), yaw: 0, phase: ao * 0.7 });
+    }
+
+    // Dissatisfied MLA/MP Delegation inside Living Bungalow when Emergency Party Meeting is triggered
+    for (let m = 0; m < 8; m++) {
+      const rig = createHumanCharacter({
+        archetype: 'politician',
+        shirtColor: '#F8FAFC',
+        jacketColor: m % 2 === 0 ? '#334155' : '#1E293B',
+        trouserColor: '#F8FAFC',
+        skinColor: m % 2 === 0 ? '#D4A373' : '#C68B59',
+        scarfColor: '#F97316',
+        scale: 1.06,
+        disableCastShadow: true,
+        materialCache: this.charMatCache,
+        shadowTexture: shadowTex,
+      });
+      const angle = (m / 8) * Math.PI * 1.3 - Math.PI * 0.65;
+      rig.group.position.set(Math.sin(angle) * 5.2, 0, 4.5 + Math.cos(angle) * 2.8);
+      rig.group.rotation.y = Math.atan2(-rig.group.position.x, -rig.group.position.z);
+      rig.group.visible = false;
+      this.bungalowGroup.add(rig.group);
+      this.dissatisfiedMlas3D.push({ rig, phase: m * 0.8 });
+    }
   }
 
   private spawnWorldNpcsAndGuards(shadowTex: THREE.Texture, uniformTex: THREE.Texture): void {
@@ -766,11 +1104,16 @@ export class MumbaiWorldEngine {
       { id: 'guard_hq_r', name: 'VIP Security Guard', role: 'Party HQ Gate Security', zone: 'mumbai_city', x: 21.8, z: -8.8, yaw: -0.15, jacket: '#141923', archetype: 'police_officer', actionType: 'enter_hq' },
 
       // Stationed Bungalow Entrance Security Guards outside (-20.5, 39.2)
-      { id: 'guard_bungalow_l', name: 'Bungalow Security Guard', role: 'Official Residence Gate', zone: 'mumbai_city', x: -23.5, z: 38.2, yaw: 0.2, jacket: '#141923', archetype: 'police_officer', actionType: 'enter_bungalow' },
+      { id: 'guard_bungalow_l', name: 'Bungalow Security Guard', role: 'Official Residence Gate', zone: 'mumbai_city', x: -23.5, z: 38.2, yaw: 0.2, jacket: '#141923', archetype: 'police_officer', actionType: 'open_security_dashboard' },
       { id: 'guard_bungalow_r', name: 'Bungalow Security Guard', role: 'Official Residence Gate', zone: 'mumbai_city', x: -17.0, z: 38.2, yaw: -0.2, jacket: '#141923', archetype: 'police_officer', actionType: 'enter_bungalow' },
 
+      // MLA/MP Corruption Probe Scene NPCs (Investigator, Accused Politician, Police Inspector, Press)
+      { id: 'npc_corruption_inspector', name: 'DCP Special Investigation', role: 'Corruption Case & Evidence Console', zone: 'mumbai_city', x: 43.2, z: 39.6, yaw: 0.8, jacket: '#141923', archetype: 'police_officer', actionType: 'open_corruption_console' },
+      { id: 'npc_corruption_accused', name: 'Accused MLA Representative', role: 'District Office — Respond to Probe', zone: 'mumbai_city', x: 46.2, z: 41.2, yaw: -1.1, jacket: '#334155', scarf: '#F97316', actionType: 'open_corruption_console' },
+      { id: 'npc_opposition_desk', name: 'Opposition Floor Manager', role: 'Opposition HQ & Question Hour', zone: 'mumbai_city', x: 44.8, z: 48.0, yaw: -0.9, jacket: '#1E293B', scarf: '#38BDF8', actionType: 'open_opposition_hq' },
+
       // Living Bungalow Interior Aide
-      { id: 'npc_bungalow_aide', name: 'Residence Protocol Officer', role: 'Bungalow Staff & Visitor Coordination', zone: 'living_bungalow_interior', x: 3.4, z: 10.5, yaw: -0.5, jacket: '#1E293B', scarf: '#F59E0B', actionType: 'open_comms' },
+      { id: 'npc_bungalow_aide', name: 'Residence Protocol Officer', role: 'Bungalow Staff, Security & MLAs', zone: 'living_bungalow_interior', x: 3.4, z: 10.5, yaw: -0.5, jacket: '#1E293B', scarf: '#F59E0B', actionType: 'open_emergency_meeting' },
 
       // Party HQ Interior NPCs
       { id: 'npc_hq_gen_sec', name: 'General Secretary', role: 'Party Organization & Appointments', zone: 'party_hq_interior', x: -11, z: -9.5, yaw: 0.5, jacket: '#1E293B', scarf: '#F97316', actionType: 'open_party' },
@@ -1287,14 +1630,15 @@ export class MumbaiWorldEngine {
       protest.policeCalled &&
       (!prevPolice || !wasActive || prevLoc !== protest.location || prevSurround !== surroundCar)
     ) {
-      // Police inside the VIP car immediately step out around the car to protect the leader!
+      this.policeDoorExitTimer = 0;
+      // Police inside the VIP car open doors and physically step out around the car!
       if (surroundCar) {
         this.vipVehicle.seatedPoliceOccupants.forEach((occ) => (occ.visible = false));
       }
       this.riotPolice.forEach((r, idx) => {
         if (surroundCar) {
-          // First 4 officers step straight out of the 4 car doors, others reinforce the ring
-          const doorSide = idx % 2 === 0 ? -1.4 : 1.4;
+          // First 4 officers step out of VIP SUV hinged doors, others step out from escort convoy vehicles
+          const doorSide = idx % 2 === 0 ? -1.45 : 1.45;
           const doorZ = idx < 2 ? 0.25 : -0.9;
           if (idx < 4) {
             r.position.set(
@@ -1303,7 +1647,12 @@ export class MumbaiWorldEngine {
               this.vipPos.z - Math.sin(this.vipYaw) * doorSide + Math.cos(this.vipYaw) * doorZ
             );
           } else {
-            r.position.copy(this.protestCenter).add(r.carRingOffset).multiplyScalar(1);
+            const escort = this.convoyCars[idx % Math.max(1, this.convoyCars.length)];
+            if (escort) {
+              r.position.set(escort.position.x + doorSide, 0, escort.position.z + 0.2);
+            } else {
+              r.position.copy(this.protestCenter).add(r.carRingOffset);
+            }
           }
           r.yaw = Math.atan2(r.carRingOffset.x, r.carRingOffset.z);
         } else {
@@ -1321,6 +1670,7 @@ export class MumbaiWorldEngine {
 
     const militaryActive = Boolean(protest.militaryCalled || protest.currentOrder === 'military_protection');
     if (militaryActive && (!prevMilitary || !wasActive || prevOrder !== 'military_protection')) {
+      this.militaryDeployTimer = 0;
       // Spawn 2 Armored Military Protection Vehicles on clear boulevard flanks around the protest
       const sideAngles = surroundCar
         ? [this.vipYaw + 0.35, this.vipYaw - 0.35 + Math.PI]
@@ -1346,27 +1696,294 @@ export class MumbaiWorldEngine {
         mv.rig.group.visible = true;
       });
 
-      this.militarySoldiers.forEach((ms) => {
-        const safeSoldier = this.resolveCollisions(
-          this.protestCenter.x + ms.startOffset.x,
-          this.protestCenter.z + ms.startOffset.z,
-          0.55
-        );
+      this.militarySoldiers.forEach((ms, sIdx) => {
+        const srcVehicle = this.militaryVehicles[sIdx % Math.max(1, this.militaryVehicles.length)];
+        const doorX = (srcVehicle?.targetPos.x ?? this.protestCenter.x) + (sIdx % 2 === 0 ? -1.4 : 1.4);
+        const doorZ = (srcVehicle?.targetPos.z ?? this.protestCenter.z) + (sIdx % 3 - 1) * 0.8;
+        const safeSoldier = this.resolveCollisions(doorX, doorZ, 0.55);
         ms.position.set(safeSoldier.x, 0, safeSoldier.z);
         ms.yaw = Math.atan2(this.protestCenter.x - ms.position.x, this.protestCenter.z - ms.position.z);
         ms.rig.group.position.copy(ms.position);
         ms.rig.group.rotation.y = ms.yaw;
-        ms.rig.group.visible = true;
+        ms.rig.group.visible = false; // Steps out once military convoy reaches target & opens doors!
       });
     } else if (!militaryActive) {
       for (const mv of this.militaryVehicles) mv.rig.group.visible = false;
       for (const ms of this.militarySoldiers) ms.rig.group.visible = false;
     }
 
+    const prevResp = this.prevResponseLevel;
+    const nextResp = protest.responseLevel || 'low';
+    if (nextResp === 'medium' && (!wasActive || prevResp !== 'medium' || prevLoc !== protest.location || prevSurround !== surroundCar)) {
+      this.waterCannonProgress = 0;
+      const flankSign = surroundCar ? 1 : -1;
+      const rawStart = this.resolveCollisions(
+        this.protestCenter.x + flankSign * 26,
+        this.protestCenter.z + 4.5,
+        2.3
+      );
+      const rawTarget = this.resolveCollisions(
+        this.protestCenter.x + flankSign * (surroundCar ? 10.2 : 8.5),
+        this.protestCenter.z + 2.2,
+        2.3
+      );
+      this.waterCannonStart.set(rawStart.x, 0, rawStart.z);
+      this.waterCannonTarget.set(rawTarget.x, 0, rawTarget.z);
+      this.waterCannonPos.copy(this.waterCannonStart);
+      this.waterCannonYaw = Math.atan2(
+        this.protestCenter.x - this.waterCannonTarget.x,
+        this.protestCenter.z - this.waterCannonTarget.z
+      );
+      this.waterCannonRig.group.position.copy(this.waterCannonPos);
+      this.waterCannonRig.group.rotation.y = this.waterCannonYaw;
+      this.waterCannonRig.group.visible = true;
+    } else if (nextResp !== 'medium') {
+      this.waterCannonRig.group.visible = false;
+      if (this.waterCannonRig.waterJetGroup) this.waterCannonRig.waterJetGroup.visible = false;
+    }
+    this.prevResponseLevel = nextResp;
+
     if (protest.currentOrder !== prevOrder) {
       this.protestOrderTimer = 0;
       this.protestDispersedNotified = false;
     }
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    if (this.graphicsQuality === quality || !this.renderer) return;
+    this.graphicsQuality = quality;
+    const dpr = window.devicePixelRatio || 1;
+    if (quality === 'low') {
+      this.renderer.setPixelRatio(this.isSoftwareGl ? 0.85 : Math.min(dpr, 1));
+      this.renderer.shadowMap.enabled = false;
+      if (this.sunLight) this.sunLight.castShadow = false;
+    } else if (quality === 'medium') {
+      this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(dpr, 1.35));
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      if (this.sunLight) this.sunLight.castShadow = !this.isSoftwareGl;
+    } else {
+      this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(dpr, 2));
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      if (this.sunLight) this.sunLight.castShadow = !this.isSoftwareGl;
+    }
+  }
+
+  public syncSecurityTelemetry(
+    security: SecurityTelemetryState,
+    graphicsQuality: GraphicsQuality = 'high',
+    dissatisfiedMeetingOpen = false
+  ): void {
+    this.securityTelemetry = { ...security };
+    this.setGraphicsQuality(graphicsQuality);
+    if (this.setCompoundSecurityVisuals) {
+      this.setCompoundSecurityVisuals(
+        security.residenceGatesClosed,
+        security.hqGatesClosed,
+        security.cctvActive
+      );
+    }
+    const respLevel = this.activeProtest?.responseLevel || 'low';
+    const useShield = respLevel === 'medium' || respLevel === 'high';
+    const useHelmet = respLevel === 'medium' || respLevel === 'high';
+    for (const r of this.riotPolice) {
+      setPoliceRiotGear(r.rig, useShield, useHelmet);
+    }
+    for (const o of this.escortSquad) {
+      setPoliceRiotGear(o.rig, useShield, useHelmet);
+    }
+    for (const m of this.dissatisfiedMlas3D) {
+      m.rig.group.visible = dissatisfiedMeetingOpen;
+    }
+
+    const totalInjuries = (security.injuredCivilians || 0) + (security.injuredPolice || 0);
+    if (totalInjuries < this.lastDispatchedInjuryCount) {
+      this.lastDispatchedInjuryCount = totalInjuries;
+    } else if (
+      totalInjuries > this.lastDispatchedInjuryCount &&
+      this.ambulanceState === 'idle' &&
+      this.currentZone === 'mumbai_city'
+    ) {
+      this.lastDispatchedInjuryCount = totalInjuries;
+      this.dispatchAmbulanceRescue(this.protestCenter);
+    }
+  }
+
+  public dispatchAmbulanceRescue(centerPos: THREE.Vector3 = this.protestCenter): void {
+    if (this.ambulanceState !== 'idle' || this.currentZone !== 'mumbai_city') return;
+    const rawStart = this.resolveCollisions(centerPos.x - 28, centerPos.z + 10, 2.3);
+    const rawTarget = this.resolveCollisions(centerPos.x - 10.5, centerPos.z + 7.2, 2.3);
+    const rawExit = this.resolveCollisions(centerPos.x - 34, centerPos.z + 14, 2.3);
+    this.ambulanceStart.set(rawStart.x, 0, rawStart.z);
+    this.ambulanceTarget.set(rawTarget.x, 0, rawTarget.z);
+    this.ambulanceExitTarget.set(rawExit.x, 0, rawExit.z);
+    this.ambulancePos.copy(this.ambulanceStart);
+    this.ambulanceYaw = Math.atan2(
+      this.ambulanceTarget.x - this.ambulanceStart.x,
+      this.ambulanceTarget.z - this.ambulanceStart.z
+    );
+    this.ambulanceRig.group.position.copy(this.ambulancePos);
+    this.ambulanceRig.group.rotation.y = this.ambulanceYaw;
+    this.ambulanceRig.group.visible = true;
+
+    // Pick a visible knocked-down protester or place casualty near clash edge
+    const knocked = this.protesters.find((p) => p.rig.group.visible && p.knockedDownTimer > 0);
+    if (knocked) {
+      this.casualtyPos.copy(knocked.position);
+    } else {
+      const cSpot = this.resolveCollisions(centerPos.x - 3.2, centerPos.z + 5.2, 0.7);
+      this.casualtyPos.set(cSpot.x, 0, cSpot.z);
+    }
+    this.ambulanceCasualtyRig.group.position.copy(this.casualtyPos);
+    this.ambulanceCasualtyRig.group.rotation.y = 0.6;
+    this.ambulanceCasualtyRig.group.visible = true;
+    this.stretcherPatientRig.group.visible = false;
+    this.stretcherGroup.visible = false;
+    this.paramedics.forEach((pm) => (pm.rig.group.visible = false));
+
+    this.ambulanceTimer = 0;
+    this.ambulanceState = 'driving_in';
+  }
+
+  public startCorruptionArrestScene(politicianName: string, houseRole: string, amountCr: number): void {
+    if (this.currentZone !== 'mumbai_city') {
+      this.setWorldZone('mumbai_city');
+    } else {
+      this.scene.background = new THREE.Color('#C7DCF0');
+      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
+    }
+
+    // Place player on foot right in view of MLA/MP Office entrance courtyard
+    this.inVehicle = false;
+    this.vehiclePhase = 'walking';
+    this.vipSpeed = 0;
+    this.playerPos.set(34.5, 0, 39.2);
+    this.playerYaw = Math.PI * 0.45;
+    this.playerRig.group.visible = true;
+    this.playerRig.group.position.copy(this.playerPos);
+    this.playerRig.group.rotation.y = this.playerYaw;
+    this.callbacks.onVehicleStateChange?.(false, this.convoyActive, null);
+
+    // Accused politician standing on MLA Office steps facing street
+    this.arrestAccusedPos.set(46.8, 0, 41.0);
+    this.arrestAccusedYaw = -Math.PI * 0.5;
+    this.arrestAccusedRig.group.position.copy(this.arrestAccusedPos);
+    this.arrestAccusedRig.group.rotation.y = this.arrestAccusedYaw;
+    if (this.arrestAccusedRig.handcuffGroup) this.arrestAccusedRig.handcuffGroup.visible = false;
+    this.arrestAccusedRig.group.visible = true;
+
+    // Police Arrest Thar SUV drives in from avenue west -> stops at (39.6, 41.0) -> departs south-west
+    this.arrestVanStart.set(17.5, 0, 41.0);
+    this.arrestVanPark.set(39.6, 0, 41.0);
+    this.arrestVanExit.set(16.0, 0, 56.0);
+    this.arrestVanPos.copy(this.arrestVanStart);
+    this.arrestVanYaw = Math.PI * 0.5;
+    this.arrestPoliceVan.group.position.copy(this.arrestVanPos);
+    this.arrestPoliceVan.group.rotation.y = this.arrestVanYaw;
+    this.arrestPoliceVan.group.visible = true;
+    setVehicleDoorsOpen(this.arrestPoliceVan, 0, 1);
+
+    this.arrestOfficers.forEach((ao) => (ao.rig.group.visible = false));
+    this.arrestWarrantMesh.visible = false;
+
+    this.arrestSuspectName = politicianName;
+    this.arrestHouseRole = houseRole;
+    this.arrestAmountCr = amountCr;
+    this.arrestTimer = 0;
+    this.arrestState = 'van_arriving';
+    this.lastArrestStageSent = '';
+
+    this.camYaw = 0.15;
+    this.camPitch = 0.34;
+    this.camDist = 14.5;
+    this.targetCamDist = 14.5;
+
+    this.callbacks.onArrestSequenceStateChange?.({
+      active: true,
+      politicianName,
+      houseRole,
+      amountCr,
+      stageLabel: 'Police Arrest Convoy arriving outside MLA/MP Office...',
+    });
+  }
+
+  public skipArrestCutscene(): void {
+    if (this.arrestState === 'idle') return;
+    this.arrestState = 'idle';
+    this.arrestPoliceVan.group.visible = false;
+    this.arrestAccusedRig.group.visible = false;
+    if (this.arrestAccusedRig.handcuffGroup) this.arrestAccusedRig.handcuffGroup.visible = false;
+    this.arrestOfficers.forEach((ao) => (ao.rig.group.visible = false));
+    this.arrestWarrantMesh.visible = false;
+    this.lastArrestStageSent = '';
+    this.callbacks.onArrestSequenceStateChange?.(null);
+  }
+
+  public getWorldMapSnapshot(): WorldMapSnapshot {
+    const protPositions: Array<{ x: number; z: number; personality?: CrowdPersonality }> = [];
+    for (let i = 0; i < this.protesters.length; i += 2) {
+      const p = this.protesters[i];
+      if (p.rig.group.visible) {
+        protPositions.push({
+          x: Math.round(p.position.x * 10) / 10,
+          z: Math.round(p.position.z * 10) / 10,
+          personality: this.activeProtest?.personality,
+        });
+      }
+    }
+    const polPositions: { x: number; z: number }[] = [];
+    for (const r of this.riotPolice) {
+      if (r.rig.group.visible) {
+        polPositions.push({ x: Math.round(r.position.x * 10) / 10, z: Math.round(r.position.z * 10) / 10 });
+      }
+    }
+    for (const o of this.escortSquad) {
+      if (o.rig.group.visible) {
+        polPositions.push({ x: Math.round(o.position.x * 10) / 10, z: Math.round(o.position.z * 10) / 10 });
+      }
+    }
+    const milPositions: { x: number; z: number }[] = [];
+    for (const ms of this.militarySoldiers) {
+      if (ms.rig.group.visible) {
+        milPositions.push({ x: Math.round(ms.position.x * 10) / 10, z: Math.round(ms.position.z * 10) / 10 });
+      }
+    }
+    return {
+      vipX: Math.round(this.vipPos.x * 10) / 10,
+      vipZ: Math.round(this.vipPos.z * 10) / 10,
+      playerX: Math.round(this.playerPos.x * 10) / 10,
+      playerZ: Math.round(this.playerPos.z * 10) / 10,
+      inVehicle: this.inVehicle,
+      protestActive: Boolean(this.activeProtest?.active),
+      protestCenterX: Math.round(this.protestCenter.x * 10) / 10,
+      protestCenterZ: Math.round(this.protestCenter.z * 10) / 10,
+      policePositions: polPositions,
+      militaryPositions: milPositions,
+      protesterPositions: protPositions,
+      perimeterRadiusM: this.securityTelemetry?.securityPerimeterM ?? 100,
+    };
+  }
+
+  public escapeAlternativeRoute(): void {
+    if (this.currentZone !== 'mumbai_city') return;
+    const altSpots = [
+      new THREE.Vector3(-34, 0, -48),
+      new THREE.Vector3(38, 0, -44),
+      new THREE.Vector3(-34, 0, 46),
+      new THREE.Vector3(38, 0, 32),
+    ];
+    let best = altSpots[0];
+    let bestDist = -1;
+    for (const s of altSpots) {
+      const d = s.distanceToSquared(this.vipPos);
+      if (d > bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    this.vipPos.copy(best);
+    this.playerPos.copy(best);
+    this.vipVehicle.group.position.copy(this.vipPos);
+    this.protestCenter.copy(best);
   }
 
   public syncInfrastructureProjects(projects: InfrastructureProject[] | undefined): void {
@@ -1447,16 +2064,18 @@ export class MumbaiWorldEngine {
       this.scene.background = new THREE.Color('#C7DCF0');
       this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
     }
+    const zoneMap: Record<ProtestLocationId, string> = {
+      vidhan_bhavan: 'zone_vidhan',
+      mantralaya: 'zone_mantralaya',
+      bmc: 'zone_bmc',
+      party_hq: 'zone_party_hq',
+      residence: 'zone_living_bungalow',
+      mla_office: 'zone_mla_office',
+      rally_ground: 'zone_maidan',
+      opposition_hq: 'zone_opposition_hq',
+    };
     const anchor = PROTEST_ANCHORS[location] || PROTEST_ANCHORS.vidhan_bhavan;
-    this.teleportToLandmark(
-      location === 'vidhan_bhavan'
-        ? 'zone_vidhan'
-        : location === 'mantralaya'
-        ? 'zone_mantralaya'
-        : location === 'bmc'
-        ? 'zone_bmc'
-        : 'zone_party_hq'
-    );
+    this.teleportToLandmark(zoneMap[location] || 'zone_vidhan');
     this.playerPos.set(anchor.x + 6.5, 0, anchor.z - 1.2);
     this.playerYaw = -Math.PI * 0.7;
     this.playerRig.group.position.copy(this.playerPos);
@@ -2203,14 +2822,29 @@ export class MumbaiWorldEngine {
       this.updateConvoyAndPatrols(dt, elapsed);
       this.updateSecurityEscortSquad(dt, elapsed);
       this.updateProtestAndRiotControl(dt, elapsed);
+      this.updateAmbulanceRescue(dt, elapsed);
+      this.updateCorruptionArrestSequence(dt, elapsed);
       this.updateCivilianPedestrians(dt, elapsed);
     }
 
     // Update Summoned Party Leader Car Arrival & Meeting
     this.updateVisitingLeader(dt, elapsed);
 
-    // Smoothly damped third-person camera
-    const targetAnchor = this.vehiclePhase === 'driving' ? this.vipPos : this.playerPos;
+    // Smoothly damped third-person camera (with cinematic focus when ACB arrest is underway)
+    const isArrestFocus = this.currentZone === 'mumbai_city' && this.arrestState !== 'idle';
+    const targetAnchor = isArrestFocus
+      ? _arrestCamAnchor.set(
+          this.arrestState === 'boarding_and_departing'
+            ? THREE.MathUtils.lerp(41.5, this.arrestVanPos.x, 0.45)
+            : this.arrestState === 'escorting_to_van'
+            ? (this.arrestVanPos.x + this.arrestAccusedPos.x) * 0.5
+            : 42.8,
+          0,
+          41.0
+        )
+      : this.vehiclePhase === 'driving'
+      ? this.vipPos
+      : this.playerPos;
     const horizDist = Math.cos(this.camPitch) * this.camDist;
     const vertDist = Math.sin(this.camPitch) * this.camDist + (this.vehiclePhase === 'driving' ? 2.4 : 1.7);
     _desiredCamPos.set(
@@ -2221,7 +2855,11 @@ export class MumbaiWorldEngine {
     this.clampCameraClearOfBuildings(_desiredCamPos);
     const camLambda = 1 - Math.exp(-8.5 * dt);
     this.camera.position.lerp(_desiredCamPos, camLambda);
-    _lookTarget.set(targetAnchor.x, targetAnchor.y + (this.vehiclePhase === 'driving' ? 1.4 : 1.55), targetAnchor.z);
+    _lookTarget.set(
+      targetAnchor.x,
+      targetAnchor.y + (this.vehiclePhase === 'driving' || isArrestFocus ? 1.4 : 1.55),
+      targetAnchor.z
+    );
     this.camera.lookAt(_lookTarget);
 
     // Nearest Interactive Target Detection
@@ -2434,11 +3072,69 @@ export class MumbaiWorldEngine {
 
   private updateProtestAndRiotControl(dt: number, elapsed: number): void {
     const protest = this.activeProtest;
-    if (!protest || !protest.active) return;
+
+    // Update vehicle damage hazard lights & door hinges
+    if (this.vipVehicle) {
+      const vipDoorTarget =
+        this.vehiclePhase === 'entering' ||
+        this.vehiclePhase === 'exiting' ||
+        (protest?.active && protest?.policeCalled && this.policeDoorExitTimer < 1.1)
+          ? 1.12
+          : 0;
+      setVehicleDoorsOpen(this.vipVehicle, vipDoorTarget, dt);
+      applyVehicleDamageState(this.vipVehicle, this.securityTelemetry?.vehicleHealth ?? 100, elapsed);
+    }
+    const escortDoorsOpen =
+      this.vehiclePhase === 'entering' ||
+      this.vehiclePhase === 'exiting' ||
+      Boolean(protest?.active && protest?.policeCalled && this.policeDoorExitTimer < 1.25);
+    for (const car of this.convoyCars) {
+      setVehicleDoorsOpen(car.rig, escortDoorsOpen ? 1.05 : 0, dt);
+    }
+
+    // Dynamic Protective Square Perimeter visualization (100m -> 10m)
+    if (this.perimeterSquareGroup) {
+      const showPerim = Boolean(protest?.active && (protest.militaryCalled || protest.policeCalled || protest.surroundCar));
+      this.perimeterSquareGroup.visible = showPerim;
+      if (showPerim) {
+        const centerAnchor = protest?.surroundCar ? this.vipPos : this.protestCenter;
+        const perimM = this.securityTelemetry?.securityPerimeterM ?? 100;
+        const halfWorld = Math.max(4.8, Math.min(18, perimM * 0.18));
+        this.perimeterSquareGroup.position.set(centerAnchor.x, 0, centerAnchor.z);
+        this.perimeterSquareGroup.scale.set(halfWorld, 1, halfWorld);
+        if (this.perimeterLineMat) {
+          const pressure = this.securityTelemetry?.crowdPressure ?? 100;
+          this.perimeterLineMat.color.set(
+            protest?.militaryCalled
+              ? '#F59E0B'
+              : pressure <= 25
+              ? '#EF4444'
+              : pressure <= 60
+              ? '#F97316'
+              : '#10B981'
+          );
+        }
+      }
+    }
+
+    if (!protest || !protest.active) {
+      for (const j of this.journalists) j.rig.group.visible = false;
+      for (const b of this.policeBarricades) b.group.visible = false;
+      if (this.waterCannonRig) {
+        this.waterCannonRig.group.visible = false;
+        if (this.waterCannonRig.waterJetGroup) this.waterCannonRig.waterJetGroup.visible = false;
+      }
+      return;
+    }
 
     const surroundCar = Boolean(protest.surroundCar);
     if (surroundCar) {
       this.protestCenter.copy(this.vipPos);
+    }
+
+    this.policeDoorExitTimer += dt;
+    if (protest.militaryCalled || protest.currentOrder === 'military_protection') {
+      this.militaryDeployTimer += dt;
     }
 
     const order = protest.currentOrder;
@@ -2450,19 +3146,59 @@ export class MumbaiWorldEngine {
       this.criminalProtestTimer += dt;
     }
 
-    const visibleCrowdLimit = Math.min(this.protesters.length, protest.crowdCount || (surroundCar ? 100 : 16));
+    // Position 3D Broadcast Journalists covering the protest / corruption scene
+    this.journalists.forEach((j, jIdx) => {
+      j.rig.group.visible = true;
+      _targetPos.copy(this.protestCenter).add(j.offset);
+      const safeJ = this.resolveCollisions(_targetPos.x, _targetPos.z, 0.55);
+      j.position.set(safeJ.x, 0, safeJ.z);
+      j.rig.group.position.copy(j.position);
+      j.rig.group.rotation.y = Math.atan2(
+        this.protestCenter.x - j.position.x,
+        this.protestCenter.z - j.position.z
+      );
+      animateHumanRig(j.rig, 0, elapsed, j.phase + jIdx * 0.4, dt, 'guard');
+    });
 
-    // 1. Update Riot / Car-Protection Police Squad (armed with wooden lathis!)
+    const visibleCrowdLimit = Math.min(this.protesters.length, protest.crowdCount || (surroundCar ? 100 : 28));
+    const perimM = this.securityTelemetry?.securityPerimeterM ?? 100;
+    const sqHalf = Math.max(4.8, Math.min(18, perimM * 0.18));
+    const pressure = this.securityTelemetry?.crowdPressure ?? 60;
+    const playerAnchor = this.inVehicle ? this.vipPos : this.playerPos;
+    const playerNearProtest =
+      this.currentZone === 'mumbai_city' && playerAnchor.distanceTo(this.protestCenter) < 36;
+    const attackAnchor = surroundCar
+      ? this.vipPos
+      : playerNearProtest
+      ? playerAnchor
+      : this.protestCenter;
+    const isMilitaryOrder = Boolean(protest.militaryCalled || order === 'military_protection');
+
+    // 1. Update Riot / Car-Protection Police Squad (actively intercepts & pushes back attacking protesters!)
     if (protest.policeCalled) {
+      const waitDoorOpen = surroundCar && this.policeDoorExitTimer < 0.45;
+      const policeRingR = isMilitaryOrder
+        ? Math.max(3.5, sqHalf - 1.35)
+        : surroundCar
+        ? 3.55
+        : playerNearProtest
+        ? 3.25
+        : 4.1;
+      const cordonCenter = isMilitaryOrder ? this.protestCenter : attackAnchor;
+
       for (let rIdx = 0; rIdx < this.riotPolice.length; rIdx++) {
         const r = this.riotPolice[rIdx];
         if (!r.rig.group.visible) r.rig.group.visible = true;
+        if (waitDoorOpen) {
+          r.rig.group.position.copy(r.position);
+          animateHumanRig(r.rig, 0, elapsed, r.phase, dt, 'guard');
+          continue;
+        }
         let policeAction: HumanActionMode = 'guard';
 
         if (order === 'lathi_charge' && !protest.againstPlayer && visibleCrowdLimit > 0) {
           const targetProtester = this.protesters[(r.targetIdx + rIdx) % visibleCrowdLimit];
           if (this.protestOrderTimer < 3.4 && targetProtester) {
-            // Sprint & engage protesters directly with swinging wooden lathis (only on explicit player order!)
             _targetPos.copy(targetProtester.position);
             if (!surroundCar) _targetPos.z -= 1.05;
             _deltaVec.subVectors(_targetPos, r.position);
@@ -2501,25 +3237,58 @@ export class MumbaiWorldEngine {
             }
           }
         } else {
-          // Hold defensive wooden-lathi ring around the car / landmark WITHOUT hitting any protester
-          if (surroundCar) {
-            _targetPos.set(
-              this.protestCenter.x + r.carRingOffset.x,
-              0,
-              this.protestCenter.z + r.carRingOffset.z
-            );
-          } else {
+          // Active defensive cordon: hold ring around VIP/player AND intercept surging attackers
+          const postAngle = (rIdx / Math.max(1, this.riotPolice.length)) * Math.PI * 2;
+          let postX = cordonCenter.x + Math.cos(postAngle) * policeRingR;
+          let postZ = cordonCenter.z + Math.sin(postAngle) * policeRingR;
+          if (!surroundCar && !playerNearProtest && !isMilitaryOrder) {
             const stepAside = order === 'dialogue' ? (r.cordonOffset.x >= 0 ? 3.2 : -3.2) : 0;
-            _targetPos.set(
-              this.protestCenter.x + r.cordonOffset.x + stepAside,
-              0,
-              this.protestCenter.z + r.cordonOffset.z
-            );
+            postX = this.protestCenter.x + r.cordonOffset.x + stepAside;
+            postZ = this.protestCenter.z + r.cordonOffset.z;
           }
+
+          let threatProtester: (typeof this.protesters)[number] | null = null;
+          let threatDistSq = 12.5;
+          if (order !== 'dialogue' && visibleCrowdLimit > 0) {
+            for (let pIdx = 0; pIdx < visibleCrowdLimit; pIdx++) {
+              const cand = this.protesters[pIdx];
+              if (!cand.rig.group.visible || cand.knockedDownTimer > 0) continue;
+              const dxPost = cand.position.x - postX;
+              const dzPost = cand.position.z - postZ;
+              const dSq = dxPost * dxPost + dzPost * dzPost;
+              if (dSq < threatDistSq) {
+                threatDistSq = dSq;
+                threatProtester = cand;
+              }
+            }
+          }
+
+          if (threatProtester && threatDistSq < 11.5) {
+            // Step forward up to 1.25m from post to intercept and shove back the attacking protester
+            const dxT = threatProtester.position.x - postX;
+            const dzT = threatProtester.position.z - postZ;
+            const dT = Math.sqrt(dxT * dxT + dzT * dzT) || 0.001;
+            const stepForward = Math.min(1.25, Math.max(0, dT - 0.85));
+            _targetPos.set(postX + (dxT / dT) * stepForward, 0, postZ + (dzT / dT) * stepForward);
+
+            // Physically repel attacker outward from cordonCenter if they push too close
+            const awayX = threatProtester.position.x - cordonCenter.x;
+            const awayZ = threatProtester.position.z - cordonCenter.z;
+            const awayLen = Math.sqrt(awayX * awayX + awayZ * awayZ) || 0.001;
+            const pushBoundary = isMilitaryOrder ? sqHalf + 1.85 : policeRingR + 0.8;
+            if (awayLen < pushBoundary + 0.5 && dT < 2.2) {
+              const pushForce = protest.responseLevel === 'medium' ? 4.6 : 3.1;
+              threatProtester.position.x += (awayX / awayLen) * pushForce * dt;
+              threatProtester.position.z += (awayZ / awayLen) * pushForce * dt;
+            }
+          } else {
+            _targetPos.set(postX, 0, postZ);
+          }
+
           _deltaVec.subVectors(_targetPos, r.position);
           const dist = _deltaVec.length();
-          if (dist > 0.22) {
-            const spd = dist > 3 ? 6.5 : Math.min(4.8, dist * 3.5);
+          if (dist > 0.24) {
+            const spd = dist > 3 ? 6.8 : Math.min(5.2, dist * 3.8);
             _deltaVec.normalize();
             r.position.x += _deltaVec.x * spd * dt;
             r.position.z += _deltaVec.z * spd * dt;
@@ -2527,9 +3296,20 @@ export class MumbaiWorldEngine {
             r.speedNorm = spd / 4.8;
             policeAction = 'default';
           } else {
-            r.yaw = surroundCar ? Math.atan2(r.carRingOffset.x, r.carRingOffset.z) : 0;
+            if (threatProtester) {
+              r.yaw = Math.atan2(
+                threatProtester.position.x - r.position.x,
+                threatProtester.position.z - r.position.z
+              );
+              policeAction =
+                threatDistSq < 4.2 && (protest.responseLevel !== 'low' || pressure < 65)
+                  ? 'lathi_strike'
+                  : 'guard';
+            } else {
+              r.yaw = Math.atan2(r.position.x - cordonCenter.x, r.position.z - cordonCenter.z);
+              policeAction = 'guard';
+            }
             r.speedNorm = 0;
-            policeAction = 'guard';
           }
         }
 
@@ -2539,57 +3319,79 @@ export class MumbaiWorldEngine {
       }
     }
 
-    // 2. Update Military Protection Convoy Vehicles & Soldiers (when called while seated in car)
-    if (protest.militaryCalled || order === 'military_protection') {
-      const convoyT = smoothstep01(Math.min(1, this.protestOrderTimer / 1.8));
+    // 2. Update Military Protection Convoy Vehicles -> Doors Swing Open -> Soldiers Exit & Form Adjustable Protective Square!
+    if (isMilitaryOrder) {
+      const convoyT = smoothstep01(Math.min(1, this.militaryDeployTimer / 1.6));
+      const milDoorsTarget = convoyT >= 0.92 ? 1.15 : 0;
       for (const mv of this.militaryVehicles) {
         if (!mv.rig.group.visible) mv.rig.group.visible = true;
         mv.position.lerpVectors(mv.startPos, mv.targetPos, convoyT);
         mv.rig.group.position.copy(mv.position);
         mv.rig.group.rotation.y = mv.yaw;
-        const mvSpd = convoyT < 0.98 ? 8.5 * (1 - convoyT * 0.5) : 0;
+        const mvSpd = convoyT < 0.96 ? 8.5 * (1 - convoyT * 0.5) : 0;
         animateVehicleRig(mv.rig, mvSpd, 0, dt, elapsed, true);
+        setVehicleDoorsOpen(mv.rig, milDoorsTarget, dt);
       }
 
-      const perimeterRadius = THREE.MathUtils.lerp(15.5, 6.2, smoothstep01(Math.min(1, this.protestOrderTimer / 2.6)));
-      for (const ms of this.militarySoldiers) {
-        if (!ms.rig.group.visible) ms.rig.group.visible = true;
-        _targetPos.set(
-          this.protestCenter.x + Math.cos(ms.ringAngle) * perimeterRadius,
-          0,
-          this.protestCenter.z + Math.sin(ms.ringAngle) * perimeterRadius
-        );
-        _deltaVec.subVectors(_targetPos, ms.position);
-        const dist = _deltaVec.length();
-        let soldierMode: HumanActionMode = 'guard';
-        if (dist > 0.25) {
-          const spd = Math.min(6.4, Math.max(2.6, dist * 2.2));
-          _deltaVec.normalize();
-          ms.position.x += _deltaVec.x * spd * dt;
-          ms.position.z += _deltaVec.z * spd * dt;
-          ms.yaw = Math.atan2(_deltaVec.x, _deltaVec.z);
-          ms.speedNorm = spd / 4.8;
-          soldierMode = 'default';
-        } else {
-          // Face outward toward crowd while shielding the VIP car
-          ms.yaw = Math.atan2(Math.cos(ms.ringAngle), Math.sin(ms.ringAngle));
-          ms.speedNorm = 0;
-          soldierMode = 'guard';
+      const soldiersEmerged = this.militaryDeployTimer >= 1.9;
+      if (soldiersEmerged) {
+        for (let sIdx = 0; sIdx < this.militarySoldiers.length; sIdx++) {
+          const ms = this.militarySoldiers[sIdx];
+          if (!ms.rig.group.visible) ms.rig.group.visible = true;
+          // Distribute 12 soldiers cleanly along the 4 edges of the Protective Square!
+          const side = Math.floor(sIdx / 3);
+          const posAlong = ((sIdx % 3) - 1) * (sqHalf * 0.65);
+          let sx = 0;
+          let sz = 0;
+          if (side === 0) {
+            sx = posAlong;
+            sz = sqHalf;
+          } else if (side === 1) {
+            sx = posAlong;
+            sz = -sqHalf;
+          } else if (side === 2) {
+            sx = sqHalf;
+            sz = posAlong;
+          } else {
+            sx = -sqHalf;
+            sz = posAlong;
+          }
+          _targetPos.set(this.protestCenter.x + sx, 0, this.protestCenter.z + sz);
+          _deltaVec.subVectors(_targetPos, ms.position);
+          const dist = _deltaVec.length();
+          let soldierMode: HumanActionMode = 'guard';
+          if (dist > 0.25) {
+            const spd = Math.min(6.4, Math.max(2.6, dist * 2.2));
+            _deltaVec.normalize();
+            ms.position.x += _deltaVec.x * spd * dt;
+            ms.position.z += _deltaVec.z * spd * dt;
+            ms.yaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+            ms.speedNorm = spd / 4.8;
+            soldierMode = 'default';
+          } else {
+            ms.yaw = Math.atan2(sx, sz);
+            ms.speedNorm = 0;
+            soldierMode = 'guard';
+          }
+          ms.rig.group.position.copy(ms.position);
+          ms.rig.group.rotation.y = ms.yaw;
+          animateHumanRig(ms.rig, ms.speedNorm, elapsed, ms.phase, dt, soldierMode);
         }
-        ms.rig.group.position.copy(ms.position);
-        ms.rig.group.rotation.y = ms.yaw;
-        animateHumanRig(ms.rig, ms.speedNorm, elapsed, ms.phase, dt, soldierMode);
       }
     }
 
-    // 3. Update up to 100 Protesters
+    // 3. Update up to 100 Protesters (Keep crowd present outside Military Square; rush & attack from the start!)
     for (let i = 0; i < this.protesters.length; i++) {
       const p = this.protesters[i];
       if (i >= visibleCrowdLimit) {
         if (p.rig.group.visible) p.rig.group.visible = false;
         continue;
       }
-      if (!p.rig.group.visible) p.rig.group.visible = true;
+      if (!p.rig.group.visible) {
+        const spawnOff = surroundCar ? p.surroundOffset : p.homeOffset;
+        p.position.copy(this.protestCenter).add(spawnOff);
+        p.rig.group.visible = true;
+      }
 
       if (p.knockedDownTimer > 0) {
         p.knockedDownTimer = Math.max(0, p.knockedDownTimer - dt);
@@ -2647,14 +3449,42 @@ export class MumbaiWorldEngine {
           p.yaw = Math.atan2(activeFleeDir.x, activeFleeDir.z);
           p.speedNorm = 1.6;
         }
-      } else if (order === 'military_protection' && !protest.againstPlayer) {
-        // Military escorts the 100 protesters cleanly away from the car WITHOUT hitting anyone
-        action = 'flee';
-        const clearSpd = this.protestOrderTimer < 1.0 ? 1.8 : 4.8;
-        p.position.x += activeFleeDir.x * clearSpd * dt;
-        p.position.z += activeFleeDir.z * clearSpd * dt;
-        p.yaw = Math.atan2(activeFleeDir.x, activeFleeDir.z);
-        p.speedNorm = clearSpd / 4.5;
+      } else if (isMilitaryOrder && !protest.againstPlayer) {
+        // Military holds protesters firmly OUTSIDE the Protective Square — crowd stays visible & pushes against perimeter!
+        const milMinR = sqHalf + 1.85;
+        const isFrontSurger = (i + Math.floor(elapsed * 0.9)) % 4 === 0 || p.stubbornFighter;
+        const ringBand = isFrontSurger
+          ? milMinR + Math.abs(Math.sin(elapsed * 4.0 + p.phase)) * 0.55
+          : milMinR + 1.25 + (i % 5) * 1.15;
+        const swayX = Math.sin(elapsed * 2.5 + p.phase) * 0.45;
+        const swayZ = Math.cos(elapsed * 2.8 + p.phase) * 0.45;
+        _targetPos.set(
+          this.protestCenter.x + p.surroundFleeDir.x * ringBand + swayX,
+          0,
+          this.protestCenter.z + p.surroundFleeDir.z * ringBand + swayZ
+        );
+        _deltaVec.subVectors(_targetPos, p.position);
+        const moveDist = _deltaVec.length();
+        if (moveDist > 0.32) {
+          const moveSpd = Math.min(4.8, Math.max(1.8, moveDist * 2.4));
+          _deltaVec.normalize();
+          p.position.x += _deltaVec.x * moveSpd * dt;
+          p.position.z += _deltaVec.z * moveSpd * dt;
+          p.speedNorm = moveSpd / 4.2;
+          action = 'default';
+        } else {
+          p.speedNorm = 0;
+          action = isFrontSurger ? 'protest_pushback' : 'protest_chant';
+        }
+        // Hard clamp outside Military Square boundary so crowd never passes inside or disappears
+        const curDx = p.position.x - this.protestCenter.x;
+        const curDz = p.position.z - this.protestCenter.z;
+        const curDist = Math.sqrt(curDx * curDx + curDz * curDz) || 0.001;
+        if (curDist < milMinR - 0.15) {
+          p.position.x = this.protestCenter.x + (curDx / curDist) * milMinR;
+          p.position.z = this.protestCenter.z + (curDz / curDist) * milMinR;
+        }
+        p.yaw = Math.atan2(this.protestCenter.x - p.position.x, this.protestCenter.z - p.position.z);
       } else if (order === 'dialogue' && !protest.againstPlayer) {
         // Protesters calm down, lower placards, and walk peacefully away
         action = 'default';
@@ -2663,26 +3493,124 @@ export class MumbaiWorldEngine {
         p.yaw = Math.atan2(activeFleeDir.x, activeFleeDir.z);
         p.speedNorm = 0.85;
       } else {
-        // Active chanting & crowding around the VIP car / landmark steps (held back by police lathi line!)
-        const swayX = Math.sin(elapsed * 2.2 + p.phase) * 0.24;
-        const surgeZ = Math.cos(elapsed * 3.0 + p.phase) * 0.22;
-        const baseOff = surroundCar ? p.surroundOffset : p.homeOffset;
+        // From the start: Protesters actively surge & try to attack the player while Police intercept & control!
+        const isAttacker =
+          (i + Math.floor(elapsed * 0.7)) % 3 === 0 ||
+          p.stubbornFighter ||
+          protest.aggressionLevel >= 62;
+        const policeBaseR = surroundCar || playerNearProtest ? 4.25 : 4.05;
+        let minRing = isAttacker ? 1.9 : 3.3;
+        if (protest.policeCalled) {
+          if (pressure >= 60) {
+            minRing = policeBaseR + (isAttacker ? 0.15 : 1.45);
+          } else if (pressure >= 28) {
+            minRing = (surroundCar || playerNearProtest ? 3.1 : 2.9) + (isAttacker ? 0 : 1.35);
+          } else {
+            minRing = isAttacker ? 1.85 : 3.0;
+          }
+        }
+        const bandRadius = isAttacker
+          ? minRing + Math.abs(Math.sin(elapsed * 3.8 + p.phase)) * 0.7
+          : minRing + 1.15 + (i % 4) * 1.15;
+        const swayX = Math.sin(elapsed * 2.6 + p.phase) * 0.35;
+        const swayZ = Math.cos(elapsed * 2.9 + p.phase) * 0.35;
         _targetPos.set(
-          this.protestCenter.x + baseOff.x + swayX,
+          attackAnchor.x + p.surroundFleeDir.x * bandRadius + swayX,
           0,
-          this.protestCenter.z + baseOff.z + surgeZ
+          attackAnchor.z + p.surroundFleeDir.z * bandRadius + swayZ
         );
-        p.position.lerp(_targetPos, Math.min(1, dt * 4));
-        p.yaw = surroundCar
-          ? Math.atan2(this.protestCenter.x - p.position.x, this.protestCenter.z - p.position.z)
-          : Math.PI + Math.sin(elapsed * 1.5 + p.phase) * 0.14;
-        p.speedNorm = 0;
-        action = 'protest_chant';
+        _deltaVec.subVectors(_targetPos, p.position);
+        const distToTarget = _deltaVec.length();
+        if (distToTarget > 0.35) {
+          const chargeSpd = isAttacker ? Math.min(5.4, Math.max(2.6, distToTarget * 2.4)) : 3.1;
+          _deltaVec.normalize();
+          p.position.x += _deltaVec.x * chargeSpd * dt;
+          p.position.z += _deltaVec.z * chargeSpd * dt;
+          p.speedNorm = chargeSpd / 4.2;
+          action = 'default';
+        } else {
+          p.speedNorm = 0;
+          action = isAttacker
+            ? pressure < 45
+              ? 'player_fight'
+              : 'protest_pushback'
+            : 'protest_chant';
+        }
+        p.yaw = Math.atan2(attackAnchor.x - p.position.x, attackAnchor.z - p.position.z);
       }
 
       p.rig.group.position.copy(p.position);
       p.rig.group.rotation.y = p.yaw;
       animateHumanRig(p.rig, p.speedNorm, elapsed, p.phase, dt, action);
+    }
+
+    // 4. Steel Barricades + Medium Response Varun Water Cannon Truck Crowd Control
+    const showBarricades = Boolean(protest.policeCalled && order !== 'dialogue' && order !== 'lathi_charge');
+    if (showBarricades) {
+      const barRadius = isMilitaryOrder ? sqHalf + 0.9 : surroundCar || playerNearProtest ? 4.4 : 4.25;
+      const rattleAmt = pressure < 40 ? Math.sin(elapsed * 16) * 0.09 : 0;
+      this.policeBarricades.forEach((b, idx) => {
+        const ang = (idx / this.policeBarricades.length) * Math.PI * 2 + 0.2;
+        const bx = attackAnchor.x + Math.cos(ang) * barRadius;
+        const bz = attackAnchor.z + Math.sin(ang) * barRadius;
+        b.position.set(bx, 0, bz);
+        b.yaw = Math.atan2(Math.cos(ang), Math.sin(ang));
+        b.group.position.copy(b.position);
+        b.group.rotation.set(rattleAmt * (idx % 2 === 0 ? 1 : -1), b.yaw, 0);
+        b.group.visible = true;
+      });
+    } else {
+      for (const b of this.policeBarricades) b.group.visible = false;
+    }
+
+    if (protest.policeCalled && protest.responseLevel === 'medium' && !protest.againstPlayer) {
+      this.waterCannonProgress = Math.min(1, this.waterCannonProgress + dt / 1.8);
+      const t = smoothstep01(this.waterCannonProgress);
+      this.waterCannonPos.lerpVectors(this.waterCannonStart, this.waterCannonTarget, t);
+      this.waterCannonYaw = Math.atan2(
+        this.protestCenter.x - this.waterCannonPos.x,
+        this.protestCenter.z - this.waterCannonPos.z
+      );
+      this.waterCannonRig.group.visible = true;
+      this.waterCannonRig.group.position.copy(this.waterCannonPos);
+      this.waterCannonRig.group.rotation.y = this.waterCannonYaw;
+      const vanSpd = this.waterCannonProgress < 0.96 ? 8.0 * (1 - t * 0.4) : 0;
+      animateVehicleRig(this.waterCannonRig, vanSpd, 0, dt, elapsed, true);
+
+      // Sweeping roof turret & high-pressure water spray pushing protesters smoothly back
+      if (this.waterCannonRig.turretGroup) {
+        const sweep = Math.sin(elapsed * 2.4) * 0.42;
+        this.waterCannonRig.turretGroup.rotation.y = sweep;
+      }
+      const spraying = this.waterCannonProgress >= 0.88;
+      if (this.waterCannonRig.waterJetGroup) {
+        this.waterCannonRig.waterJetGroup.visible = spraying;
+        if (spraying) {
+          const pulse = 0.88 + Math.sin(elapsed * 18) * 0.14;
+          this.waterCannonRig.waterJetGroup.scale.set(pulse, pulse, 0.92 + Math.cos(elapsed * 14) * 0.12);
+        }
+      }
+      if (spraying) {
+        for (let pIdx = 0; pIdx < visibleCrowdLimit; pIdx++) {
+          const pr = this.protesters[pIdx];
+          if (!pr.rig.group.visible || pr.knockedDownTimer > 0) continue;
+          const dxC = pr.position.x - attackAnchor.x;
+          const dzC = pr.position.z - attackAnchor.z;
+          const dC = Math.hypot(dxC, dzC) || 0.001;
+          if (dC < 7.2) {
+            pr.position.x += (dxC / dC) * 4.2 * dt;
+            pr.position.z += (dzC / dC) * 4.2 * dt;
+          }
+        }
+      }
+    } else if (this.waterCannonRig) {
+      this.waterCannonRig.group.visible = false;
+      if (this.waterCannonRig.waterJetGroup) this.waterCannonRig.waterJetGroup.visible = false;
+    }
+
+    // Trigger Ambulance automatically after heavy clash / lathi charge if not yet dispatched
+    if (order === 'lathi_charge' && this.protestOrderTimer >= 2.1 && this.ambulanceState === 'idle') {
+      this.dispatchAmbulanceRescue(this.protestCenter);
     }
 
     // Anti-player criminal protest escalates into Forced Resignation after public confrontation
@@ -2692,16 +3620,344 @@ export class MumbaiWorldEngine {
       return;
     }
 
-    // Complete dispersal cleanly
+    // Animate dissatisfied MLA group inside Living Bungalow when meeting is open
+    for (const m of this.dissatisfiedMlas3D) {
+      if (m.rig.group.visible) {
+        animateHumanRig(m.rig, 0, elapsed, m.phase, dt, false);
+      }
+    }
+
+    // Complete dispersal cleanly (note: dynamic crowdPressure simulation also manages active protests)
     if (
       !protest.againstPlayer &&
       !this.protestDispersedNotified &&
       ((order === 'lathi_charge' && this.protestOrderTimer >= 5.0) ||
-        (order === 'military_protection' && this.protestOrderTimer >= 4.5) ||
         (order === 'dialogue' && this.protestOrderTimer >= 3.4))
     ) {
       this.protestDispersedNotified = true;
       this.callbacks.onProtestDispersed?.();
+    }
+  }
+
+  private updateAmbulanceRescue(dt: number, elapsed: number): void {
+    if (this.ambulanceState === 'idle') return;
+    this.ambulanceTimer += dt;
+
+    if (this.ambulanceState === 'driving_in') {
+      const t = smoothstep01(Math.min(1, this.ambulanceTimer / 2.2));
+      this.ambulancePos.lerpVectors(this.ambulanceStart, this.ambulanceTarget, t);
+      this.ambulanceRig.group.position.copy(this.ambulancePos);
+      this.ambulanceRig.group.rotation.y = this.ambulanceYaw;
+      animateVehicleRig(this.ambulanceRig, t < 0.96 ? 10.5 : 0, 0, dt, elapsed, true);
+      setSpecialRearDoorsOpen(this.ambulanceRig, 0, dt);
+      animateHumanRig(this.ambulanceCasualtyRig, 0, elapsed, 0.2, dt, 'knocked_down');
+
+      if (this.ambulanceTimer >= 2.25) {
+        this.ambulanceState = 'opening_doors';
+        this.ambulanceTimer = 0;
+      }
+      return;
+    }
+
+    if (this.ambulanceState === 'opening_doors') {
+      animateVehicleRig(this.ambulanceRig, 0, 0, dt, elapsed, true);
+      setSpecialRearDoorsOpen(this.ambulanceRig, 1.55, dt);
+      animateHumanRig(this.ambulanceCasualtyRig, 0, elapsed, 0.2, dt, 'knocked_down');
+      if (this.ambulanceTimer >= 0.75) {
+        const rearX = this.ambulancePos.x - Math.sin(this.ambulanceYaw) * 3.1;
+        const rearZ = this.ambulancePos.z - Math.cos(this.ambulanceYaw) * 3.1;
+        this.paramedics.forEach((pm, idx) => {
+          pm.position.set(rearX + (idx === 0 ? -0.6 : 0.6), 0, rearZ);
+          pm.yaw = Math.atan2(this.casualtyPos.x - pm.position.x, this.casualtyPos.z - pm.position.z);
+          pm.rig.group.position.copy(pm.position);
+          pm.rig.group.rotation.y = pm.yaw;
+          pm.rig.group.visible = true;
+        });
+        this.stretcherGroup.position.set(rearX, 0, rearZ);
+        this.stretcherGroup.rotation.y = this.paramedics[0].yaw;
+        this.stretcherGroup.visible = true;
+        this.ambulanceState = 'walking_to_patient';
+        this.ambulanceTimer = 0;
+      }
+      return;
+    }
+
+    if (this.ambulanceState === 'walking_to_patient') {
+      animateVehicleRig(this.ambulanceRig, 0, 0, dt, elapsed, true);
+      setSpecialRearDoorsOpen(this.ambulanceRig, 1.55, dt);
+      animateHumanRig(this.ambulanceCasualtyRig, 0, elapsed, 0.2, dt, 'knocked_down');
+      let arrived = true;
+      this.paramedics.forEach((pm, idx) => {
+        const side = idx === 0 ? -0.65 : 0.65;
+        const tx = this.casualtyPos.x + side;
+        const tz = this.casualtyPos.z + (idx === 0 ? 0.55 : -0.55);
+        _deltaVec.set(tx - pm.position.x, 0, tz - pm.position.z);
+        const dist = _deltaVec.length();
+        if (dist > 0.25) {
+          arrived = false;
+          _deltaVec.normalize();
+          pm.position.x += _deltaVec.x * 3.6 * dt;
+          pm.position.z += _deltaVec.z * 3.6 * dt;
+          pm.yaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+          animateHumanRig(pm.rig, 0.9, elapsed, pm.phase, dt, 'default');
+        } else {
+          pm.yaw = Math.atan2(this.casualtyPos.x - pm.position.x, this.casualtyPos.z - pm.position.z);
+          animateHumanRig(pm.rig, 0, elapsed, pm.phase, dt, 'treat_patient');
+        }
+        pm.rig.group.position.copy(pm.position);
+        pm.rig.group.rotation.y = pm.yaw;
+      });
+      this.stretcherGroup.position.lerp(this.casualtyPos, Math.min(1, dt * 3.2));
+      this.stretcherGroup.rotation.y = this.paramedics[0].yaw;
+
+      if (arrived || this.ambulanceTimer >= 2.4) {
+        this.ambulanceState = 'treating_loading';
+        this.ambulanceTimer = 0;
+      }
+      return;
+    }
+
+    if (this.ambulanceState === 'treating_loading') {
+      animateVehicleRig(this.ambulanceRig, 0, 0, dt, elapsed, true);
+      setSpecialRearDoorsOpen(this.ambulanceRig, 1.55, dt);
+      this.paramedics.forEach((pm) => {
+        animateHumanRig(pm.rig, 0, elapsed, pm.phase, dt, 'treat_patient');
+      });
+      if (this.ambulanceTimer >= 1.1) {
+        this.ambulanceCasualtyRig.group.visible = false;
+        this.stretcherPatientRig.group.visible = true;
+      }
+      if (this.ambulanceTimer >= 1.7) {
+        this.ambulanceState = 'returning_to_van';
+        this.ambulanceTimer = 0;
+      }
+      return;
+    }
+
+    if (this.ambulanceState === 'returning_to_van') {
+      animateVehicleRig(this.ambulanceRig, 0, 0, dt, elapsed, true);
+      setSpecialRearDoorsOpen(this.ambulanceRig, 1.55, dt);
+      const rearX = this.ambulancePos.x - Math.sin(this.ambulanceYaw) * 2.9;
+      const rearZ = this.ambulancePos.z - Math.cos(this.ambulanceYaw) * 2.9;
+      let boarded = true;
+      this.paramedics.forEach((pm, idx) => {
+        const tx = rearX + (idx === 0 ? -0.45 : 0.45);
+        const tz = rearZ;
+        _deltaVec.set(tx - pm.position.x, 0, tz - pm.position.z);
+        const dist = _deltaVec.length();
+        if (dist > 0.3) {
+          boarded = false;
+          _deltaVec.normalize();
+          pm.position.x += _deltaVec.x * 3.2 * dt;
+          pm.position.z += _deltaVec.z * 3.2 * dt;
+          pm.yaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+          animateHumanRig(pm.rig, 0.85, elapsed, pm.phase, dt, 'default');
+        } else {
+          animateHumanRig(pm.rig, 0, elapsed, pm.phase, dt, 'guard');
+        }
+        pm.rig.group.position.copy(pm.position);
+        pm.rig.group.rotation.y = pm.yaw;
+      });
+      this.stretcherGroup.position.lerp(_targetPos.set(rearX, 0, rearZ), Math.min(1, dt * 3.2));
+
+      if (boarded || this.ambulanceTimer >= 2.2) {
+        this.paramedics.forEach((pm) => (pm.rig.group.visible = false));
+        this.stretcherPatientRig.group.visible = false;
+        this.stretcherGroup.visible = false;
+        this.ambulanceState = 'departing';
+        this.ambulanceTimer = 0;
+      }
+      return;
+    }
+
+    if (this.ambulanceState === 'departing') {
+      setSpecialRearDoorsOpen(this.ambulanceRig, 0, dt);
+      const driveT = smoothstep01(Math.max(0, (this.ambulanceTimer - 0.55) / 2.2));
+      this.ambulancePos.lerpVectors(this.ambulanceTarget, this.ambulanceExitTarget, driveT);
+      const exitYaw = Math.atan2(
+        this.ambulanceExitTarget.x - this.ambulanceTarget.x,
+        this.ambulanceExitTarget.z - this.ambulanceTarget.z
+      );
+      this.ambulanceRig.group.position.copy(this.ambulancePos);
+      this.ambulanceRig.group.rotation.y = exitYaw;
+      animateVehicleRig(this.ambulanceRig, this.ambulanceTimer > 0.55 ? 11.0 : 0, 0, dt, elapsed, true);
+      if (this.ambulanceTimer >= 2.8) {
+        this.ambulanceRig.group.visible = false;
+        this.ambulanceState = 'idle';
+      }
+    }
+  }
+
+  private emitArrestStage(stageLabel: string): void {
+    if (stageLabel === this.lastArrestStageSent) return;
+    this.lastArrestStageSent = stageLabel;
+    this.callbacks.onArrestSequenceStateChange?.({
+      active: true,
+      politicianName: this.arrestSuspectName,
+      houseRole: this.arrestHouseRole,
+      amountCr: this.arrestAmountCr,
+      stageLabel,
+    });
+  }
+
+  private updateCorruptionArrestSequence(dt: number, elapsed: number): void {
+    if (this.arrestState === 'idle') return;
+    this.arrestTimer += dt;
+
+    if (this.arrestState === 'van_arriving') {
+      this.emitArrestStage('ACB Police SUV arriving outside Constituency Office...');
+      const t = smoothstep01(Math.min(1, this.arrestTimer / 1.9));
+      this.arrestVanPos.lerpVectors(this.arrestVanStart, this.arrestVanPark, t);
+      this.arrestPoliceVan.group.position.copy(this.arrestVanPos);
+      this.arrestPoliceVan.group.rotation.y = this.arrestVanYaw;
+      animateVehicleRig(this.arrestPoliceVan, t < 0.96 ? 11.0 : 0, 0, dt, elapsed, true);
+      setVehicleDoorsOpen(this.arrestPoliceVan, t >= 0.9 ? 1.15 : 0, dt);
+      animateHumanRig(this.arrestAccusedRig, 0, elapsed, 0.3, dt, 'protest_pushback');
+
+      if (this.arrestTimer >= 2.1) {
+        // 3 officers step out of SUV doors
+        this.arrestOfficers.forEach((ao, idx) => {
+          ao.pos.set(
+            this.arrestVanPos.x + (idx === 0 ? 1.2 : 0.4),
+            0,
+            this.arrestVanPos.z + (idx - 1) * 1.15
+          );
+          ao.yaw = Math.PI * 0.5;
+          ao.rig.group.position.copy(ao.pos);
+          ao.rig.group.rotation.y = ao.yaw;
+          ao.rig.group.visible = true;
+        });
+        this.arrestWarrantMesh.visible = true;
+        this.arrestState = 'officers_approaching';
+        this.arrestTimer = 0;
+      }
+      return;
+    }
+
+    if (this.arrestState === 'officers_approaching') {
+      this.emitArrestStage(`DCP & Officers approaching ${this.arrestHouseRole} ${this.arrestSuspectName}...`);
+      animateVehicleRig(this.arrestPoliceVan, 0, 0, dt, elapsed, true);
+      setVehicleDoorsOpen(this.arrestPoliceVan, 1.15, dt);
+      animateHumanRig(this.arrestAccusedRig, 0, elapsed, 0.3, dt, 'hit_recoil');
+
+      const targets = [
+        new THREE.Vector3(this.arrestAccusedPos.x - 1.35, 0, this.arrestAccusedPos.z),
+        new THREE.Vector3(this.arrestAccusedPos.x - 0.3, 0, this.arrestAccusedPos.z - 0.85),
+        new THREE.Vector3(this.arrestAccusedPos.x - 0.3, 0, this.arrestAccusedPos.z + 0.85),
+      ];
+      let allClose = true;
+      this.arrestOfficers.forEach((ao, idx) => {
+        const tgt = targets[idx];
+        _deltaVec.subVectors(tgt, ao.pos);
+        const dist = _deltaVec.length();
+        if (dist > 0.18) {
+          allClose = false;
+          _deltaVec.normalize();
+          ao.pos.x += _deltaVec.x * 3.8 * dt;
+          ao.pos.z += _deltaVec.z * 3.8 * dt;
+          ao.yaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+          animateHumanRig(ao.rig, 0.95, elapsed, ao.phase, dt, 'default');
+        } else {
+          ao.yaw = Math.atan2(this.arrestAccusedPos.x - ao.pos.x, this.arrestAccusedPos.z - ao.pos.z);
+          animateHumanRig(ao.rig, 0, elapsed, ao.phase, dt, 'guard');
+        }
+        ao.rig.group.position.copy(ao.pos);
+        ao.rig.group.rotation.y = ao.yaw;
+      });
+
+      if (allClose || this.arrestTimer >= 2.2) {
+        this.arrestState = 'cuffing_warrant';
+        this.arrestTimer = 0;
+      }
+      return;
+    }
+
+    if (this.arrestState === 'cuffing_warrant') {
+      this.emitArrestStage(`Court Warrant served — Handcuffing ${this.arrestSuspectName}!`);
+      animateVehicleRig(this.arrestPoliceVan, 0, 0, dt, elapsed, true);
+      setVehicleDoorsOpen(this.arrestPoliceVan, 1.15, dt);
+      if (this.arrestTimer >= 0.7 && this.arrestAccusedRig.handcuffGroup) {
+        this.arrestAccusedRig.handcuffGroup.visible = true;
+      }
+      animateHumanRig(
+        this.arrestAccusedRig,
+        0,
+        elapsed,
+        0.3,
+        dt,
+        this.arrestTimer >= 0.7 ? 'handcuffed' : 'hit_recoil'
+      );
+      this.arrestOfficers.forEach((ao, idx) => {
+        animateHumanRig(ao.rig, 0, elapsed, ao.phase, dt, idx === 0 ? 'guard' : 'lathi_strike');
+      });
+
+      if (this.arrestTimer >= 1.9) {
+        this.arrestWarrantMesh.visible = false;
+        this.arrestState = 'escorting_to_van';
+        this.arrestTimer = 0;
+      }
+      return;
+    }
+
+    if (this.arrestState === 'escorting_to_van') {
+      this.emitArrestStage(`Escorting handcuffed ${this.arrestSuspectName} to Police SUV...`);
+      animateVehicleRig(this.arrestPoliceVan, 0, 0, dt, elapsed, true);
+      setVehicleDoorsOpen(this.arrestPoliceVan, 1.15, dt);
+
+      const boardSpot = new THREE.Vector3(this.arrestVanPos.x + 0.8, 0, this.arrestVanPos.z - 1.45);
+      _deltaVec.subVectors(boardSpot, this.arrestAccusedPos);
+      const dist = _deltaVec.length();
+      if (dist > 0.25) {
+        _deltaVec.normalize();
+        this.arrestAccusedPos.x += _deltaVec.x * 2.35 * dt;
+        this.arrestAccusedPos.z += _deltaVec.z * 2.35 * dt;
+        this.arrestAccusedYaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+        animateHumanRig(this.arrestAccusedRig, 0.75, elapsed, 0.3, dt, 'handcuffed');
+      } else {
+        animateHumanRig(this.arrestAccusedRig, 0, elapsed, 0.3, dt, 'handcuffed');
+      }
+      this.arrestAccusedRig.group.position.copy(this.arrestAccusedPos);
+      this.arrestAccusedRig.group.rotation.y = this.arrestAccusedYaw;
+
+      const escortOffsets = [
+        new THREE.Vector3(-0.9, 0, 0),
+        new THREE.Vector3(0.2, 0, -0.82),
+        new THREE.Vector3(0.2, 0, 0.82),
+      ];
+      this.arrestOfficers.forEach((ao, idx) => {
+        const tgt = _targetPos.copy(this.arrestAccusedPos).add(escortOffsets[idx]);
+        ao.pos.lerp(tgt, Math.min(1, dt * 6));
+        ao.yaw = this.arrestAccusedYaw;
+        ao.rig.group.position.copy(ao.pos);
+        ao.rig.group.rotation.y = ao.yaw;
+        animateHumanRig(ao.rig, dist > 0.25 ? 0.75 : 0, elapsed, ao.phase, dt, 'default');
+      });
+
+      if (dist <= 0.3 || this.arrestTimer >= 3.2) {
+        this.arrestAccusedRig.group.visible = false;
+        this.arrestOfficers.forEach((ao) => (ao.rig.group.visible = false));
+        this.arrestState = 'boarding_and_departing';
+        this.arrestTimer = 0;
+      }
+      return;
+    }
+
+    if (this.arrestState === 'boarding_and_departing') {
+      this.emitArrestStage(`${this.arrestSuspectName} placed in custody — Convoy departing to ACB HQ!`);
+      setVehicleDoorsOpen(this.arrestPoliceVan, 0, dt);
+      const driveT = smoothstep01(Math.max(0, (this.arrestTimer - 0.65) / 2.2));
+      this.arrestVanPos.lerpVectors(this.arrestVanPark, this.arrestVanExit, driveT);
+      const exitYaw = Math.atan2(
+        this.arrestVanExit.x - this.arrestVanPark.x,
+        this.arrestVanExit.z - this.arrestVanPark.z
+      );
+      this.arrestPoliceVan.group.position.copy(this.arrestVanPos);
+      this.arrestPoliceVan.group.rotation.y = this.arrestTimer > 0.65 ? exitYaw : this.arrestVanYaw;
+      animateVehicleRig(this.arrestPoliceVan, this.arrestTimer > 0.65 ? 11.5 : 0, 0, dt, elapsed, true);
+
+      if (this.arrestTimer >= 2.95) {
+        this.skipArrestCutscene();
+      }
     }
   }
 

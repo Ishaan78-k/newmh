@@ -1,4 +1,11 @@
-import { createDefaultInfrastructureProjects } from './simulation';
+import { generateMunicipalCorpWards, generateMunicipalCouncilWards } from '../data/maharashtraData';
+import {
+  createDefaultDissatisfiedMeeting,
+  createDefaultOppositionMode,
+  createInitialCorruptionCases,
+} from './politicalCrisis';
+import { createDefaultSecurityTelemetry } from './securitySimulation';
+import { createDefaultElectionSchedule, createDefaultInfrastructureProjects } from './simulation';
 import { GameState, SaveSlotMetadata } from '../types/game';
 
 const DB_NAME = 'maharashtra_rajniti_3d_db';
@@ -97,9 +104,42 @@ export async function autosaveGame(state: GameState): Promise<void> {
 }
 
 function hydrateGameState(raw: GameState): GameState {
-  return {
+  const partyIds = Object.keys(raw.parties || {});
+  const constituencies = {
+    ...raw.constituencies,
+    municipal_corp:
+      Array.isArray(raw.constituencies?.municipal_corp) && raw.constituencies.municipal_corp.length > 0
+        ? raw.constituencies.municipal_corp
+        : generateMunicipalCorpWards(partyIds, 120),
+    municipal_council:
+      Array.isArray(raw.constituencies?.municipal_council) && raw.constituencies.municipal_council.length > 0
+        ? raw.constituencies.municipal_council
+        : generateMunicipalCouncilWards(partyIds, 45),
+  };
+  const tickets = {
+    ...raw.tickets,
+    municipal_corp: raw.tickets?.municipal_corp || {},
+    municipal_council: raw.tickets?.municipal_council || {},
+  };
+  const allPartyTickets = {
+    ...raw.allPartyTickets,
+    municipal_corp: raw.allPartyTickets?.municipal_corp || {},
+    municipal_council: raw.allPartyTickets?.municipal_council || {},
+  };
+
+  const hydrated: GameState = {
     ...raw,
+    constituencies,
+    tickets,
+    allPartyTickets,
+    electionSchedule:
+      raw.electionSchedule || createDefaultElectionSchedule(raw.activeElectionType || 'vidhan_sabha', raw.day || 1),
     protest: raw.protest ?? null,
+    security: raw.security ? { ...createDefaultSecurityTelemetry(), ...raw.security } : createDefaultSecurityTelemetry(),
+    corruptionCases: Array.isArray(raw.corruptionCases) ? raw.corruptionCases : [],
+    dissatisfiedMeeting: raw.dissatisfiedMeeting || createDefaultDissatisfiedMeeting(),
+    oppositionMode: raw.oppositionMode || createDefaultOppositionMode(),
+    graphicsQuality: raw.graphicsQuality || 'medium',
     nextElectionSwingPenalty: raw.nextElectionSwingPenalty ?? 0,
     publicOrderHistory: Array.isArray(raw.publicOrderHistory) ? raw.publicOrderHistory : [],
     candidateMessages: Array.isArray(raw.candidateMessages) ? raw.candidateMessages : [],
@@ -116,6 +156,10 @@ function hydrateGameState(raw: GameState): GameState {
     loans: Array.isArray(raw.loans) ? raw.loans : [],
     internalVoteHistory: Array.isArray(raw.internalVoteHistory) ? raw.internalVoteHistory : [],
   };
+  if (hydrated.corruptionCases.length === 0) {
+    hydrated.corruptionCases = createInitialCorruptionCases(hydrated);
+  }
+  return hydrated;
 }
 
 export async function loadGameFromSlot(slotId: string): Promise<GameState | null> {

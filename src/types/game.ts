@@ -1,4 +1,22 @@
-export type ElectionType = 'vidhan_sabha' | 'lok_sabha' | 'bmc';
+export type ElectionType = 'vidhan_sabha' | 'lok_sabha' | 'bmc' | 'municipal_corp' | 'municipal_council';
+
+export type ReservedCategory = 'General' | 'SC' | 'ST' | 'Women' | 'OBC';
+
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export type CrowdPersonality = 'peaceful' | 'angry' | 'aggressive' | 'organised' | 'violent';
+
+export type PoliceResponseLevel = 'low' | 'medium' | 'high';
+
+export type ElectionPhaseStage =
+  | 'notification'
+  | 'nominations'
+  | 'scrutiny'
+  | 'withdrawals'
+  | 'mcc_campaign'
+  | 'polling_day'
+  | 'counting'
+  | 'results_declared';
 
 export type MaharashtraRegion =
   | 'Mumbai'
@@ -92,6 +110,14 @@ export interface Politician {
   isCustom?: boolean;
   previousWins: number;
   bio: string;
+  // Extended individual political psychology & corruption risk
+  satisfaction?: number; // 0 - 100
+  trust?: number; // 0 - 100
+  ambition?: number; // 0 - 100
+  corruptionRisk?: number; // 0 - 100
+  defectionProbability?: number; // 0 - 100
+  houseRole?: 'MLA' | 'MP' | 'Corporator';
+  demandsMinistry?: string;
 }
 
 export type CivicIssue =
@@ -113,6 +139,7 @@ export interface Constituency {
   district: string;
   region: MaharashtraRegion;
   lokSabhaId?: string;
+  reservedCategory?: ReservedCategory;
   totalVoters: number;
   baseTurnoutPct: number;
   incumbentPartyId: string;
@@ -195,6 +222,7 @@ export interface CandidateCountingRecord {
   partyId: string;
   isRebel?: boolean;
   isIndependent?: boolean;
+  isNota?: boolean;
   roundVotes: number[]; // length = 20, votes added per round
   cumulativeVotes: number;
   votePct: number;
@@ -206,7 +234,9 @@ export interface ConstituencyCountingState {
   name: string;
   district: string;
   region: MaharashtraRegion;
+  reservedCategory?: ReservedCategory;
   totalValidBallots: number;
+  notaVotes: number;
   currentRound: number; // 0 to 20
   totalRounds: number; // 20
   candidates: CandidateCountingRecord[];
@@ -231,7 +261,26 @@ export interface LiveElectionState {
   constituencies: Record<string, ConstituencyCountingState>;
   seatTally: Record<string, { leading: number; won: number }>;
   voteTally: Record<string, number>;
+  notaTotalVotes?: number;
+  totalBallotsPool?: number;
   lastLeadChangeHeadline: string;
+}
+
+export interface ElectionScheduleState {
+  electionType: ElectionType;
+  stage: ElectionPhaseStage;
+  nominationDeadlineDay: number;
+  scrutinyDay: number;
+  withdrawalDeadlineDay: number;
+  pollingDay: number;
+  countingDay: number;
+  mccActive: boolean;
+  mccViolationsCount: number;
+  campaignExpenditureCr: number;
+  expenditureLimitCr: number;
+  nominationsFiled: number;
+  nominationsScrutinized: boolean;
+  withdrawnCount: number;
 }
 
 export type MinistryRank = 'Chief Minister' | 'Deputy Chief Minister' | 'Cabinet Minister' | 'Minister of State';
@@ -276,6 +325,8 @@ export interface GovernmentState {
   stateBudgetCr: number;
   ministries: MinistryPortfolio[];
   activeAssemblyEvents: AssemblyEvent[];
+  noConfidenceActive?: boolean;
+  noConfidenceReason?: string;
 }
 
 export interface StandingCommitteeAllocation {
@@ -285,6 +336,7 @@ export interface StandingCommitteeAllocation {
 
 export interface MunicipalGovernmentState {
   formed: boolean;
+  bodyType?: 'bmc' | 'municipal_corp' | 'municipal_council';
   totalWards: number;
   majorityMark: number;
   mayorId?: string;
@@ -364,16 +416,31 @@ export interface InteractiveTargetInfo {
     | 'open_bmc'
     | 'open_manifesto'
     | 'open_comms'
+    | 'open_security_dashboard'
+    | 'open_emergency_meeting'
+    | 'open_corruption_console'
+    | 'open_opposition_hq'
+    | 'toggle_vehicle'
     | 'talk_npc'
     | 'talk_visiting_leader'
-    | 'toggle_vehicle'
     | 'manage_protest';
   npcId?: string;
   roomName?: string;
 }
 
-export type ProtestLocationId = 'vidhan_bhavan' | 'mantralaya' | 'bmc' | 'party_hq';
+export type ProtestLocationId =
+  | 'vidhan_bhavan'
+  | 'mantralaya'
+  | 'bmc'
+  | 'party_hq'
+  | 'residence'
+  | 'mla_office'
+  | 'rally_ground'
+  | 'opposition_hq';
+
 export type PoliceOrderType = 'none' | 'cordon' | 'dialogue' | 'lathi_charge' | 'military_protection';
+
+export type PerimeterSizeM = 100 | 80 | 60 | 40 | 20 | 10;
 
 export interface ActiveProtestState {
   active: boolean;
@@ -381,12 +448,120 @@ export interface ActiveProtestState {
   title: string;
   reason: string;
   crowdCount: number;
+  personality: CrowdPersonality;
+  aggressionLevel: number; // 0 - 100
+  armedLathiCount: number;
   policeCalled: boolean;
+  policeOfficersDeployed: number;
+  policeExitingVehicle?: boolean;
+  responseLevel: PoliceResponseLevel;
   currentOrder: PoliceOrderType;
   startedDay: number;
+  durationSec: number;
   againstPlayer?: boolean;
   surroundCar?: boolean;
   militaryCalled?: boolean;
+  militaryAuthorizationNote?: string;
+  barricadesBreached?: boolean;
+  journalistsCount?: number;
+  lastTacticalAction?: string;
+}
+
+export interface SecurityTelemetryState {
+  crowdPressure: number; // 100 (full control) down to 0 (containment collapsed)
+  policeStrength: number; // 0 - 100
+  securityPerimeterM: PerimeterSizeM;
+  militaryAuthorized: boolean;
+  militaryActive: boolean;
+  militarySoldiersDeployed: number;
+  militaryFatigue: number; // 0 - 100
+  vehicleHealth: number; // 0 - 100
+  playerHealth: number; // 0 - 100
+  injuredCivilians: number;
+  injuredPolice: number;
+  injuredMilitary: number;
+  arrestedProtesters: number;
+  humanRightsInquiries: number;
+  courtCasesCount: number;
+  mediaCriticism: number; // 0 - 100
+  oppositionProtestsCount: number;
+  residenceGatesClosed: boolean;
+  hqGatesClosed: boolean;
+  cctvActive: boolean;
+  safeRoomActive: boolean;
+  residenceBreached: boolean;
+  evacuationRequested: boolean;
+  securityCollapseGameOver?: boolean;
+  securityCollapseReason?: string;
+}
+
+export type CorruptionAllegationType =
+  | 'bribery'
+  | 'fund_misuse'
+  | 'corruption'
+  | 'land_irregularity'
+  | 'illegal_contract'
+  | 'abuse_of_power'
+  | 'criminal_case';
+
+export interface CorruptionCase {
+  id: string;
+  politicianId: string;
+  politicianName: string;
+  partyId: string;
+  houseRole: 'MLA' | 'MP' | 'Corporator';
+  district: string;
+  constituencyName: string;
+  allegationType: CorruptionAllegationType;
+  title: string;
+  description: string;
+  amountCr: number;
+  evidenceLevel: number; // 0 - 100 (Arrest requires >= 65)
+  legalThresholdMet: boolean;
+  status:
+    | 'reported'
+    | 'investigating'
+    | 'report_ready'
+    | 'arrested'
+    | 'shielded'
+    | 'dismissed';
+  commissionerCalled: boolean;
+  lawfulInvestigationOrdered: boolean;
+  immediateInvestigationRequested: boolean;
+  reportRequested: boolean;
+  interferedByPlayer: boolean;
+  playerUnderInvestigation: boolean;
+  leakOccurred: boolean;
+  visitedSceneIn3D: boolean;
+  dayReported: number;
+  reportSummary?: string;
+  lastActionNote?: string;
+}
+
+export interface DissatisfiedMeetingState {
+  lastMeetingDay: number;
+  meetingLocation: 'residence' | 'party_hq';
+  crisisUnlocked: boolean;
+  activeMeetingOpen: boolean;
+  attendeeIds: string[];
+  keyDemands: string[];
+  lastOutcome?: string;
+}
+
+export interface OppositionModeState {
+  active: boolean;
+  electionTypeLost: ElectionType;
+  rulingPartyName: string;
+  leaderOfOppositionName: string;
+  shadowCabinetReadiness: number; // 0 - 100
+  questionsAsked: number;
+  protestsOrganized: number;
+  pressConferencesHeld: number;
+  constituencyIssuesRaised: number;
+  membersRecruited: number;
+  coalitionAlliesBuilt: number;
+  momentumScore: number; // 0 - 100
+  lastActionSummary?: string;
 }
 
 export type CriminalOffenseType = 'car_accident' | 'street_assault' | 'excessive_force';
@@ -408,7 +583,7 @@ export interface PublicOrderRecord {
   id: string;
   day: number;
   title: string;
-  decision: 'lathi_charge' | 'cordon' | 'dialogue' | 'military_protection';
+  decision: 'lathi_charge' | 'cordon' | 'dialogue' | 'military_protection' | 'evacuation' | 'negotiation';
   nextElectionImpact: number;
   trustDelta: number;
   summary: string;
@@ -576,12 +751,27 @@ export interface InternalPositionVoteResult {
   summary: string;
 }
 
+export interface WorldMapSnapshot {
+  playerX: number;
+  playerZ: number;
+  vipX: number;
+  vipZ: number;
+  inVehicle: boolean;
+  protestActive: boolean;
+  protestCenterX: number;
+  protestCenterZ: number;
+  policePositions: Array<{ x: number; z: number }>;
+  militaryPositions: Array<{ x: number; z: number }>;
+  protesterPositions: Array<{ x: number; z: number; personality?: CrowdPersonality }>;
+  perimeterRadiusM: PerimeterSizeM;
+}
+
 export interface GameState {
   started: boolean;
   cycleYear: number;
   day: number;
   activeElectionType: ElectionType;
-  phase: 'party_building' | 'alliance_tickets' | 'campaigning' | 'counting' | 'governance';
+  phase: 'party_building' | 'alliance_tickets' | 'campaigning' | 'counting' | 'governance' | 'opposition';
   campaignDaysRemaining: number;
   bmcWardCount: number;
   playerPartyId: string;
@@ -591,22 +781,29 @@ export interface GameState {
     vidhan_sabha: Constituency[];
     lok_sabha: Constituency[];
     bmc: Constituency[];
+    municipal_corp: Constituency[];
+    municipal_council: Constituency[];
   };
   tickets: {
     vidhan_sabha: Record<string, string>; // constituencyId -> politicianId (for player party)
     lok_sabha: Record<string, string>;
     bmc: Record<string, string>;
+    municipal_corp: Record<string, string>;
+    municipal_council: Record<string, string>;
   };
   allPartyTickets: {
     vidhan_sabha: Record<string, Record<string, string>>; // constituencyId -> partyId -> politicianId
     lok_sabha: Record<string, Record<string, string>>;
     bmc: Record<string, Record<string, string>>;
+    municipal_corp: Record<string, Record<string, string>>;
+    municipal_council: Record<string, Record<string, string>>;
   };
   supportedIndependents: Record<string, string>; // constituencyId -> politicianId
   alliances: AllianceAgreement[];
   activeNegotiation: AllianceNegotiationState | null;
   campaignLogs: CampaignLogEntry[];
   liveElection: LiveElectionState | null;
+  electionSchedule: ElectionScheduleState;
   stateGovernment: GovernmentState;
   municipalGovernment: MunicipalGovernmentState;
   manifesto: ManifestoState;
@@ -614,6 +811,11 @@ export interface GameState {
   partyEvents: PartyEvent[];
   electionHistory: ElectionHistoryEntry[];
   protest: ActiveProtestState | null;
+  security: SecurityTelemetryState;
+  corruptionCases: CorruptionCase[];
+  dissatisfiedMeeting: DissatisfiedMeetingState;
+  oppositionMode: OppositionModeState;
+  graphicsQuality: GraphicsQuality;
   nextElectionSwingPenalty: number;
   publicOrderHistory: PublicOrderRecord[];
   candidateMessages: CandidateGrievanceMessage[];

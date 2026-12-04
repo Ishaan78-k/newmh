@@ -2,6 +2,8 @@ import {
   createUniquePoliticianName,
   generateBMCWards,
   generateLokSabhaConstituencies,
+  generateMunicipalCorpWards,
+  generateMunicipalCouncilWards,
   generateProceduralPoliticiansForRoster,
   generateVidhanSabhaConstituencies,
   INITIAL_PARTIES,
@@ -10,6 +12,16 @@ import {
   seededRandom,
   slugifyId,
 } from '../data/maharashtraData';
+import {
+  createDefaultDissatisfiedMeeting,
+  createDefaultOppositionMode,
+  createInitialCorruptionCases,
+  seedDissatisfiedMembers,
+} from './politicalCrisis';
+import {
+  computeRecommendedPerimeter,
+  createDefaultSecurityTelemetry,
+} from './securitySimulation';
 import {
   AllianceAgreement,
   AllianceNegotiationState,
@@ -24,6 +36,7 @@ import {
   CriminalCaseState,
   CriminalOffenseType,
   ElectionHistoryEntry,
+  ElectionScheduleState,
   ElectionType,
   GameState,
   IdeologyType,
@@ -163,6 +176,68 @@ export interface NewCampaignConfig {
   homeDistrict?: string;
   bmcWardCount?: number;
   initialElectionType?: ElectionType;
+  startAsChiefMinister?: boolean;
+}
+
+export function createDefaultElectionSchedule(electionType: ElectionType, startDay = 1): ElectionScheduleState {
+  const limitCr =
+    electionType === 'lok_sabha'
+      ? 42
+      : electionType === 'vidhan_sabha'
+      ? 28
+      : electionType === 'bmc'
+      ? 16
+      : electionType === 'municipal_corp'
+      ? 12
+      : 6;
+  return {
+    electionType,
+    stage: 'mcc_campaign',
+    nominationDeadlineDay: startDay + 4,
+    scrutinyDay: startDay + 6,
+    withdrawalDeadlineDay: startDay + 8,
+    pollingDay: startDay + 22,
+    countingDay: startDay + 24,
+    mccActive: true,
+    mccViolationsCount: 0,
+    campaignExpenditureCr: 0,
+    expenditureLimitCr: limitCr,
+    nominationsFiled: 0,
+    nominationsScrutinized: false,
+    withdrawnCount: 0,
+  };
+}
+
+export function advanceElectionScheduleStage(state: GameState): { nextState: GameState; summary: string } {
+  const next = structuredClone(state);
+  const sch = next.electionSchedule || createDefaultElectionSchedule(next.activeElectionType, next.day);
+  const order: ElectionScheduleState['stage'][] = [
+    'notification',
+    'nominations',
+    'scrutiny',
+    'withdrawals',
+    'mcc_campaign',
+    'polling_day',
+  ];
+  const curIdx = order.indexOf(sch.stage);
+  const nextStage = order[Math.min(order.length - 1, curIdx + 1)];
+  sch.stage = nextStage;
+  if (nextStage === 'nominations') {
+    sch.nominationsFiled = Math.max(
+      Object.keys(next.tickets[next.activeElectionType] || {}).length,
+      Math.round(next.constituencies[next.activeElectionType].length * 0.85)
+    );
+  }
+  if (nextStage === 'scrutiny') sch.nominationsScrutinized = true;
+  if (nextStage === 'withdrawals') {
+    sch.withdrawnCount = Math.max(4, Math.round(next.constituencies[next.activeElectionType].length * 0.06));
+  }
+  if (nextStage === 'mcc_campaign') sch.mccActive = true;
+  next.electionSchedule = sch;
+  return {
+    nextState: next,
+    summary: `Election Commission Stage updated: ${nextStage.replace('_', ' ').toUpperCase()}.`,
+  };
 }
 
 export function getMajorityMark(totalSeats: number): number {
@@ -213,10 +288,12 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
   const vsSeats = generateVidhanSabhaConstituencies(partyIds);
   const lsSeats = generateLokSabhaConstituencies(partyIds);
   const bmcWards = generateBMCWards(bmcWardCount, partyIds);
+  const mcWards = generateMunicipalCorpWards(partyIds, 120);
+  const npWards = generateMunicipalCouncilWards(partyIds, 45);
 
   // Give custom party realistic base strength if custom
   if (config.mode === 'custom') {
-    for (const list of [vsSeats, lsSeats, bmcWards]) {
+    for (const list of [vsSeats, lsSeats, bmcWards, mcWards, npWards]) {
       for (const c of list) {
         const isHome = c.district === homeDistrict || c.region === 'Mumbai';
         c.partyStrengths[playerPartyId] = isHome ? 34 : 22;
@@ -251,6 +328,12 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     isCustom: true,
     previousWins: 2,
     bio: `Party President leading ${partiesMap[playerPartyId].name} across Maharashtra.`,
+    satisfaction: 95,
+    trust: 95,
+    ambition: 90,
+    corruptionRisk: 5,
+    defectionProbability: 0,
+    houseRole: 'MLA',
   };
 
   // Pre-seed AI party tickets for all constituencies so simulation is always ready
@@ -258,13 +341,17 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     vidhan_sabha: {} as Record<string, Record<string, string>>,
     lok_sabha: {} as Record<string, Record<string, string>>,
     bmc: {} as Record<string, Record<string, string>>,
+    municipal_corp: {} as Record<string, Record<string, string>>,
+    municipal_council: {} as Record<string, Record<string, string>>,
   };
+
+  const initialElecType: ElectionType = config.initialElectionType || 'vidhan_sabha';
 
   const state: GameState = {
     started: true,
     cycleYear: 2026,
     day: 1,
-    activeElectionType: config.initialElectionType || 'vidhan_sabha',
+    activeElectionType: initialElecType,
     phase: 'party_building',
     campaignDaysRemaining: 24,
     bmcWardCount,
@@ -275,11 +362,15 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
       vidhan_sabha: vsSeats,
       lok_sabha: lsSeats,
       bmc: bmcWards,
+      municipal_corp: mcWards,
+      municipal_council: npWards,
     },
     tickets: {
       vidhan_sabha: {},
       lok_sabha: {},
       bmc: {},
+      municipal_corp: {},
+      municipal_council: {},
     },
     allPartyTickets,
     supportedIndependents: {},
@@ -287,6 +378,7 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     activeNegotiation: null,
     campaignLogs: [],
     liveElection: null,
+    electionSchedule: createDefaultElectionSchedule(initialElecType, 1),
     stateGovernment: {
       formed: false,
       rulingCoalitionPartyIds: [],
@@ -360,6 +452,11 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     partyEvents: [],
     electionHistory: [],
     protest: null,
+    security: createDefaultSecurityTelemetry(),
+    corruptionCases: [],
+    dissatisfiedMeeting: createDefaultDissatisfiedMeeting(),
+    oppositionMode: createDefaultOppositionMode(),
+    graphicsQuality: 'medium',
     nextElectionSwingPenalty: 0,
     publicOrderHistory: [],
     candidateMessages: [],
@@ -377,6 +474,59 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
 
   // Auto-seed initial AI party candidates & some default player tickets in home district
   seedAiTicketsForAllElections(state);
+  state.corruptionCases = createInitialCorruptionCases(state);
+
+  // Optional Chief Minister Crisis Preset: Player starts directly as sworn Chief Minister with 154-seat coalition, cabinet, corruption files, and 22 dissatisfied MLAs
+  if (config.startAsChiefMinister) {
+    const allyParty = Object.values(state.parties).find(
+      (p) => p.id !== playerPartyId && !p.isIndependentGroup
+    );
+    const rulingIds = allyParty ? [playerPartyId, allyParty.id] : [playerPartyId];
+    const allySeats = allyParty ? 42 : 0;
+    const playerSeats = allyParty ? 114 : 154;
+    const seatResults: Record<string, number> = {
+      [playerPartyId]: playerSeats,
+    };
+    if (allyParty) seatResults[allyParty.id] = allySeats;
+    let remaining = 288 - playerSeats - allySeats;
+    for (const p of Object.values(state.parties)) {
+      if (p.id === playerPartyId || p.id === allyParty?.id) continue;
+      const take = Math.min(remaining, Math.max(0, Math.round(p.baseVoteShare * 1.4)));
+      seatResults[p.id] = take;
+      remaining -= take;
+    }
+    if (remaining > 0) seatResults['ind'] = (seatResults['ind'] || 0) + remaining;
+
+    state.phase = 'governance';
+    state.electionHistory.unshift({
+      id: 'hist_cm_init',
+      cycleNumber: 1,
+      year: 2026,
+      electionType: 'vidhan_sabha',
+      totalSeats: 288,
+      seatResults,
+      voteSharePct: { [playerPartyId]: 36.2 },
+      winnerPartyId: playerPartyId,
+      chiefMinisterName: presidentName,
+      summary: `${partiesMap[playerPartyId].shortName} led coalition formed Government (${playerSeats + allySeats}/288).`,
+    });
+    state.stateGovernment.formed = true;
+    state.stateGovernment.rulingCoalitionPartyIds = rulingIds;
+    state.stateGovernment.chiefMinisterId = playerPolId;
+    state.stateGovernment.floorTestPassed = true;
+    state.stateGovernment.floorTestVotesFor = playerSeats + allySeats;
+    state.stateGovernment.floorTestVotesAgainst = 288 - (playerSeats + allySeats);
+    state.stateGovernment.stability = 68;
+    const partyPool = Object.values(state.politicians).filter(
+      (p) => rulingIds.includes(p.partyId) && p.id !== playerPolId
+    );
+    state.stateGovernment.ministries.forEach((m, idx) => {
+      if (partyPool[idx]) m.ministerId = partyPool[idx].id;
+    });
+    const seeded = seedDissatisfiedMembers(state, 22);
+    state.politicians = seeded.politicians;
+    state.dissatisfiedMeeting = seeded.dissatisfiedMeeting;
+  }
 
   // Seed initial Candidate Grievance Message & Social Media Feed
   const starterDisgruntled = Object.values(state.politicians).find(
@@ -501,7 +651,7 @@ function mintUniqueCandidate(
 
 export function seedAiTicketsForAllElections(state: GameState): void {
   const usedNames = new Set<string>(Object.values(state.politicians).map((p) => p.fullName));
-  const types: ElectionType[] = ['vidhan_sabha', 'lok_sabha', 'bmc'];
+  const types: ElectionType[] = ['vidhan_sabha', 'lok_sabha', 'bmc', 'municipal_corp', 'municipal_council'];
   let seedCounter = 71001;
 
   for (const type of types) {
@@ -706,10 +856,17 @@ export function assignPlayerTicket(
       location: 'party_hq',
       title: `Supporters Protest Outside Party HQ Over ${constituency.name} Ticket`,
       reason: message,
-      crowdCount: 16,
-      policeCalled: false,
-      currentOrder: 'none',
+      crowdCount: 24,
+      personality: 'angry',
+      aggressionLevel: 54,
+      armedLathiCount: 4,
+      policeCalled: true,
+      policeOfficersDeployed: 10,
+      policeExitingVehicle: true,
+      responseLevel: 'low',
+      currentOrder: 'cordon',
       startedDay: next.day,
+      durationSec: 0,
     };
   }
 
@@ -1035,6 +1192,19 @@ export function executeCampaignAction(
   next.campaignDaysRemaining = Math.max(0, next.campaignDaysRemaining - 1);
   processLoanDailyInstallments(next);
 
+  // Track official Election Commission campaign expenditure & MCC rules
+  if (!next.electionSchedule) {
+    next.electionSchedule = createDefaultElectionSchedule(electionType, next.day);
+  }
+  next.electionSchedule.campaignExpenditureCr = Number(
+    (next.electionSchedule.campaignExpenditureCr + cfg.costCr).toFixed(1)
+  );
+  if (next.electionSchedule.campaignExpenditureCr > next.electionSchedule.expenditureLimitCr) {
+    next.electionSchedule.mccViolationsCount += 1;
+    party.publicTrust = Math.max(10, Number((party.publicTrust - 1.5).toFixed(1)));
+    next.nextElectionSwingPenalty = Number(((next.nextElectionSwingPenalty || 0) - 0.8).toFixed(1));
+  }
+
   const seats = next.constituencies[electionType];
   let affected = 0;
   let targetLabel = 'All Maharashtra';
@@ -1248,7 +1418,6 @@ export function generateCampaignReport(state: GameState, electionType: ElectionT
 // ==================================================
 
 export function initializeLiveElection(state: GameState, electionType: ElectionType): GameState {
-  // Ensure player has at least filled remaining seats or runs where ticketed
   const next = structuredClone(state);
   const seats = next.constituencies[electionType];
   const totalSeats = seats.length;
@@ -1263,33 +1432,40 @@ export function initializeLiveElection(state: GameState, electionType: ElectionT
     voteTally[pid] = 0;
   }
 
+  let totalBallotsPool = 0;
+
   for (const c of seats) {
     const scores = computeConstituencyEffectiveScores(next, c, electionType);
     const totalScore = Object.values(scores).reduce((s, v) => s + v, 0) || 1;
     const turnoutPct = Math.min(78, Math.max(44, c.baseTurnoutPct + (Math.random() * 6 - 3)));
     const totalValidBallots = Math.round((c.totalVoters * turnoutPct) / 100);
+    totalBallotsPool += totalValidBallots;
 
-    // Compute final target votes per candidate, strictly summing to totalValidBallots
+    // Realistic NOTA allocation (0.8% - 2.4%) subtracted cleanly from valid ballots pool
+    const notaShare = 0.008 + Math.random() * 0.014;
+    const totalNotaVotes = Math.max(120, Math.round(totalValidBallots * notaShare));
+    const candidatePoolBallots = Math.max(500, totalValidBallots - totalNotaVotes);
+
     const entries = Object.entries(scores).sort((a, b) => b[1] - a[1]);
     const candidates: CandidateCountingRecord[] = [];
     let allocatedBallots = 0;
 
     entries.forEach(([pid, score], idx) => {
-      const noise = 0.92 + Math.random() * 0.16;
-      const rawShare = (score * noise) / totalScore;
+      // Competitive election variability (+/-14% ground wave) — victory is never guaranteed!
+      const waveNoise = 0.86 + Math.random() * 0.28;
+      const rawShare = (score * waveNoise) / totalScore;
       let targetVotes =
         idx === entries.length - 1
-          ? Math.max(100, totalValidBallots - allocatedBallots)
-          : Math.round(totalValidBallots * rawShare);
-      if (idx < entries.length - 1 && allocatedBallots + targetVotes >= totalValidBallots) {
-        targetVotes = Math.max(50, totalValidBallots - allocatedBallots - (entries.length - idx));
+          ? Math.max(100, candidatePoolBallots - allocatedBallots)
+          : Math.round(candidatePoolBallots * rawShare);
+      if (idx < entries.length - 1 && allocatedBallots + targetVotes >= candidatePoolBallots) {
+        targetVotes = Math.max(50, candidatePoolBallots - allocatedBallots - (entries.length - idx));
       }
       allocatedBallots += targetVotes;
 
-      // Distribute targetVotes across exactly 20 rounds with realistic early/late swing profiles!
       const roundVotes: number[] = [];
       let assigned = 0;
-      const lateSurgeFactor = idx % 2 === 0 ? 0.85 : 1.15; // Allows thrilling lead changes across rounds!
+      const lateSurgeFactor = idx % 2 === 0 ? 0.85 : 1.15;
       const weights: number[] = [];
       for (let r = 0; r < 20; r++) {
         const progress = r / 19;
@@ -1326,12 +1502,34 @@ export function initializeLiveElection(state: GameState, electionType: ElectionT
       });
     });
 
+    // Append NOTA candidate across 20 rounds
+    const notaRoundVotes: number[] = [];
+    let notaAssigned = 0;
+    const perRoundNota = Math.floor(totalNotaVotes / 20);
+    for (let r = 0; r < 20; r++) {
+      const val = r === 19 ? Math.max(0, totalNotaVotes - notaAssigned) : perRoundNota;
+      notaRoundVotes.push(val);
+      notaAssigned += val;
+    }
+    candidates.push({
+      candidateId: `nota_${c.id}`,
+      candidateName: 'NOTA (None of the Above)',
+      partyId: 'nota',
+      isNota: true,
+      roundVotes: notaRoundVotes,
+      cumulativeVotes: 0,
+      votePct: 0,
+      status: 'TRAILING',
+    });
+
     constituenciesMap[c.id] = {
       constituencyId: c.id,
       name: c.name,
       district: c.district,
       region: c.region,
+      reservedCategory: c.reservedCategory,
       totalValidBallots,
+      notaVotes: 0,
       currentRound: 0,
       totalRounds: 20,
       candidates,
@@ -1345,6 +1543,9 @@ export function initializeLiveElection(state: GameState, electionType: ElectionT
 
   next.phase = 'counting';
   next.activeElectionType = electionType;
+  if (next.electionSchedule) {
+    next.electionSchedule.stage = 'counting';
+  }
   next.liveElection = {
     electionType,
     totalSeats,
@@ -1357,7 +1558,9 @@ export function initializeLiveElection(state: GameState, electionType: ElectionT
     constituencies: constituenciesMap,
     seatTally,
     voteTally,
-    lastLeadChangeHeadline: `Counting begins across all ${totalSeats} seats. Majority mark: ${majorityMark}.`,
+    notaTotalVotes: 0,
+    totalBallotsPool,
+    lastLeadChangeHeadline: `EVM Counting begins across ${totalSeats} seats. Majority mark: ${majorityMark}.`,
   };
 
   return next;
@@ -1401,8 +1604,10 @@ export function stepLiveCountingRound(state: GameState, roundsToAdvance = 1): Ga
           }
         }
 
-        const leader = cState.candidates[0];
-        const runner = cState.candidates[1];
+        const leader = cState.candidates.find((cand) => !cand.isNota) || cState.candidates[0];
+        const runner = cState.candidates.filter((cand) => !cand.isNota)[1];
+        const notaCand = cState.candidates.find((cand) => cand.isNota);
+        cState.notaVotes = notaCand?.cumulativeVotes || 0;
         cState.leadingPartyId = leader?.partyId || '';
         cState.leadingCandidateName = leader?.candidateName || '';
         cState.runnerUpVotes = runner?.cumulativeVotes || 0;
@@ -1421,10 +1626,13 @@ export function stepLiveCountingRound(state: GameState, roundsToAdvance = 1): Ga
     live.seatTally[pid] = { leading: 0, won: 0 };
     live.voteTally[pid] = 0;
   }
+  let notaSum = 0;
 
   let leadFlipNote = '';
   for (const cState of Object.values(live.constituencies)) {
+    notaSum += cState.notaVotes || 0;
     for (const cand of cState.candidates) {
+      if (cand.isNota) continue;
       live.voteTally[cand.partyId] = (live.voteTally[cand.partyId] || 0) + cand.cumulativeVotes;
     }
     const leaderId = cState.leadingPartyId;
@@ -1436,6 +1644,7 @@ export function stepLiveCountingRound(state: GameState, roundsToAdvance = 1): Ga
       leadFlipNote = `Round ${live.globalRound}: ${next.parties[leaderId]?.shortName} overtakes in ${cState.name} (Margin: ${cState.margin.toLocaleString()}).`;
     }
   }
+  live.notaTotalVotes = notaSum;
 
   if (leadFlipNote) {
     live.lastLeadChangeHeadline = leadFlipNote;
@@ -1444,6 +1653,7 @@ export function stepLiveCountingRound(state: GameState, roundsToAdvance = 1): Ga
   if (live.globalRound >= 20) {
     live.completed = true;
     live.isRunning = false;
+    if (next.electionSchedule) next.electionSchedule.stage = 'results_declared';
 
     // Record election history
     const seatResults: Record<string, number> = {};
@@ -1487,7 +1697,12 @@ export function stepLiveCountingRound(state: GameState, roundsToAdvance = 1): Ga
     });
 
     // Update phase appropriately
-    if (live.electionType === 'vidhan_sabha' || live.electionType === 'bmc') {
+    if (
+      live.electionType === 'vidhan_sabha' ||
+      live.electionType === 'bmc' ||
+      live.electionType === 'municipal_corp' ||
+      live.electionType === 'municipal_council'
+    ) {
       next.phase = 'governance';
     }
 
@@ -1693,10 +1908,17 @@ export function resolveAssemblyEvent(state: GameState, eventId: string, optionId
       location: 'vidhan_bhavan',
       title: `Public Protest Outside Vidhan Bhavan: ${evt.title}`,
       reason: opt.outcomeText,
-      crowdCount: 16,
-      policeCalled: false,
-      currentOrder: 'none',
+      crowdCount: 28,
+      personality: 'angry',
+      aggressionLevel: 56,
+      armedLathiCount: 5,
+      policeCalled: true,
+      policeOfficersDeployed: 12,
+      policeExitingVehicle: true,
+      responseLevel: 'low',
+      currentOrder: 'cordon',
       startedDay: next.day,
+      durationSec: 0,
     };
     next.nextElectionSwingPenalty = Number(((next.nextElectionSwingPenalty || 0) - 1.5).toFixed(1));
     pushSocialPost(next, {
@@ -1730,11 +1952,17 @@ export function electBMCMayor(
     rulingPartyIds: string[];
     mayorId: string;
     deputyMayorId: string;
+    bodyType?: 'bmc' | 'municipal_corp' | 'municipal_council';
   }
 ): { nextState: GameState; elected: boolean; votesFor: number; votesAgainst: number } {
   const next = structuredClone(state);
-  const tally = getLatestElectionSeatTally(next, 'bmc');
-  const totalWards = next.constituencies.bmc.length;
+  const bodyType: 'bmc' | 'municipal_corp' | 'municipal_council' =
+    params.bodyType ||
+    (next.activeElectionType === 'municipal_corp' || next.activeElectionType === 'municipal_council'
+      ? next.activeElectionType
+      : 'bmc');
+  const tally = getLatestElectionSeatTally(next, bodyType);
+  const totalWards = next.constituencies[bodyType].length;
   const majority = getMajorityMark(totalWards);
 
   let votesFor = 0;
@@ -1745,6 +1973,9 @@ export function electBMCMayor(
   const elected = votesFor >= majority;
 
   next.municipalGovernment.formed = elected;
+  next.municipalGovernment.bodyType = bodyType;
+  next.municipalGovernment.totalWards = totalWards;
+  next.municipalGovernment.majorityMark = majority;
   next.municipalGovernment.rulingPartyIds = params.rulingPartyIds;
   next.municipalGovernment.corporatorVoteFor = votesFor;
   next.municipalGovernment.corporatorVoteAgainst = votesAgainst;
@@ -1765,15 +1996,22 @@ export function electBMCMayor(
     next.municipalGovernment.mayorId = params.mayorId;
     next.municipalGovernment.deputyMayorId = params.deputyMayorId;
     const mayorName = next.politicians[params.mayorId]?.fullName || 'Mayor';
-    if (next.electionHistory[0]?.electionType === 'bmc') {
+    if (next.electionHistory[0]?.electionType === bodyType) {
       next.electionHistory[0].mayorName = mayorName;
     }
+
+    const bodyTitle =
+      bodyType === 'bmc'
+        ? 'Mumbai Mayor (BMC)'
+        : bodyType === 'municipal_corp'
+        ? 'Municipal Corporation Mayor'
+        : 'Municipal Council President';
 
     next.news.unshift({
       id: `news_mayor_${Date.now()}`,
       day: next.day,
       category: 'GOVERNMENT',
-      headline: `${mayorName} elected Mumbai Mayor in BMC House vote (${votesFor}/${totalWards} corporators)`,
+      headline: `${mayorName} elected ${bodyTitle} (${votesFor}/${totalWards} corporators)`,
       summary: `Standing Committee constituted proportionally while Municipal Commissioner retains executive civic administration. (Fictional Simulation)`,
       isFictionalDisclaimer: true,
     });
@@ -1798,24 +2036,33 @@ export function startNewElectionCycle(state: GameState, nextElectionType: Electi
   next.phase = 'alliance_tickets';
   next.campaignDaysRemaining = 24;
   next.liveElection = null;
+  next.electionSchedule = createDefaultElectionSchedule(nextElectionType, next.day);
+  if (next.oppositionMode) {
+    next.oppositionMode.active = false;
+  }
 
   // Reset campaign boosts for fresh election cycle
   for (const c of next.constituencies[nextElectionType]) {
     c.campaignBoostByParty = {};
   }
 
+  const label =
+    nextElectionType === 'vidhan_sabha'
+      ? 'Maharashtra Vidhan Sabha (288 Seats)'
+      : nextElectionType === 'lok_sabha'
+      ? 'Maharashtra Lok Sabha (48 Seats)'
+      : nextElectionType === 'bmc'
+      ? `BMC Municipal Corporation (${next.constituencies.bmc.length} Wards)`
+      : nextElectionType === 'municipal_corp'
+      ? `Municipal Corporations (${next.constituencies.municipal_corp.length} Wards)`
+      : `Municipal Councils (${next.constituencies.municipal_council.length} Wards)`;
+
   next.news.unshift({
     id: `news_cycle_${Date.now()}`,
     day: next.day,
     category: 'BREAKING',
-    headline: `Election Schedule Announced for ${
-      nextElectionType === 'vidhan_sabha'
-        ? 'Maharashtra Vidhan Sabha (288 Seats)'
-        : nextElectionType === 'lok_sabha'
-        ? 'Maharashtra Lok Sabha (48 Seats)'
-        : `BMC Municipal Corporation (${next.constituencies.bmc.length} Wards)`
-    }`,
-    summary: `Parties begin seat-sharing negotiations, ticket distribution, and campaign preparations. (Fictional Simulation)`,
+    headline: `Election Schedule Announced for ${label}`,
+    summary: `Parties begin nominations, Model Code of Conduct compliance, seat-sharing negotiations, and campaign preparations. (Fictional Simulation)`,
     isFictionalDisclaimer: true,
   });
 
@@ -1935,10 +2182,17 @@ export function resolvePartyEvent(state: GameState, eventId: string, choiceIdx: 
       location: 'party_hq',
       title: `Cadre Agitation Outside Party HQ: ${evt.title}`,
       reason: choice.outcome,
-      crowdCount: 16,
-      policeCalled: false,
-      currentOrder: 'none',
+      crowdCount: 22,
+      personality: 'organised',
+      aggressionLevel: 50,
+      armedLathiCount: 3,
+      policeCalled: true,
+      policeOfficersDeployed: 10,
+      policeExitingVehicle: true,
+      responseLevel: 'low',
+      currentOrder: 'cordon',
       startedDay: next.day,
+      durationSec: 0,
     };
     const upsetLeader = Object.values(next.politicians).find(
       (p) => p.partyId === next.playerPartyId && p.id !== 'pol_player_president' && p.status === 'active'
@@ -1968,6 +2222,10 @@ const PROTEST_LOCATION_LABELS: Record<ProtestLocationId, string> = {
   mantralaya: 'Mantralaya Secretariat',
   bmc: 'BMC Headquarters',
   party_hq: 'Party Headquarters',
+  residence: 'CM / Leader Residence',
+  mla_office: 'MLA / MP Constituency Office',
+  rally_ground: 'Azad Maidan Rally Ground',
+  opposition_hq: 'Opposition Party HQ',
 };
 
 export function triggerProtestScenario(
@@ -1977,15 +2235,24 @@ export function triggerProtestScenario(
   reason: string
 ): GameState {
   const next = structuredClone(state);
+  if (!next.security) next.security = createDefaultSecurityTelemetry();
   next.protest = {
     active: true,
     location,
     title,
     reason,
-    crowdCount: 16,
-    policeCalled: false,
-    currentOrder: 'none',
+    crowdCount: 28,
+    personality: 'angry',
+    aggressionLevel: 58,
+    armedLathiCount: 6,
+    policeCalled: true,
+    policeOfficersDeployed: 12,
+    policeExitingVehicle: true,
+    responseLevel: 'low',
+    currentOrder: 'cordon',
     startedDay: next.day,
+    durationSec: 0,
+    journalistsCount: 2,
   };
   next.news.unshift({
     id: `news_prot_${Date.now()}`,
@@ -2015,17 +2282,28 @@ export function enactControversialExecutiveOrder(
     next.stateGovernment.publicSatisfaction = Math.max(10, next.stateGovernment.publicSatisfaction - 6);
   }
 
+  if (!next.security) next.security = createDefaultSecurityTelemetry();
+  next.security.crowdPressure = 48;
+  next.security.securityPerimeterM = 60;
   next.protest = {
     active: true,
     location,
     title: `100 Protesters Surround Your VIP Car`,
     reason: `${policyTitle}: ${protestReason}`,
     crowdCount: 100,
+    personality: 'aggressive',
+    aggressionLevel: 74,
+    armedLathiCount: 22,
     policeCalled: true,
+    policeOfficersDeployed: 14,
+    policeExitingVehicle: true,
+    responseLevel: 'medium',
     militaryCalled: false,
     currentOrder: 'cordon',
     startedDay: next.day,
+    durationSec: 0,
     surroundCar: true,
+    journalistsCount: 4,
   };
 
   next.news.unshift({
@@ -2099,9 +2377,18 @@ export function callMilitaryProtection(state: GameState): GameState {
   const party = next.parties[next.playerPartyId];
   if (!party) return state;
 
+  if (!next.security) next.security = createDefaultSecurityTelemetry();
+  next.security.militaryAuthorized = true;
+  next.security.militaryActive = true;
+  next.security.militarySoldiersDeployed = 12;
+  next.security.crowdPressure = Math.min(100, next.security.crowdPressure + 30);
+  next.security.securityPerimeterM = computeRecommendedPerimeter(next.security.crowdPressure);
+
   protest.policeCalled = true;
   protest.militaryCalled = true;
   protest.currentOrder = 'military_protection';
+  protest.lastTacticalAction =
+    'Military vehicles arrived, soldiers exited & formed Protective Square holding protesters outside perimeter.';
 
   party.publicTrust = Math.max(10, Number((party.publicTrust - 2.0).toFixed(1)));
   next.nextElectionSwingPenalty = Number(((next.nextElectionSwingPenalty || 0) - 1.2).toFixed(1));
@@ -2117,15 +2404,15 @@ export function callMilitaryProtection(state: GameState): GameState {
     decision: 'military_protection',
     nextElectionImpact: -1.2,
     trustDelta: -2.0,
-    summary: `Deployed Military Convoy & Soldiers to protect VIP car and escort ${protest.crowdCount} protesters clear safely without baton violence.`,
+    summary: `Deployed Military Convoy & Soldiers to protect VIP & hold ${protest.crowdCount} protesters safely outside the ${next.security.securityPerimeterM}m Protective Square.`,
   });
 
   next.news.unshift({
     id: `news_mil_${Date.now()}`,
     day: next.day,
     category: 'GOVERNMENT',
-    headline: `Military Protection Convoy Deployed Around VIP Car — 100 Protesters Escorted Clear`,
-    summary: `Armored Army vehicles and soldiers arrived near ${locName}, creating a calm perimeter around the leader's SUV and clearing protesters safely without lathi beatings. (Fictional Simulation)`,
+    headline: `Military Protection Convoy Deployed Near ${locName} — ${protest.crowdCount} Protesters Held Outside Square`,
+    summary: `Armored Army vehicles and soldiers arrived near ${locName}, locking down a ${next.security.securityPerimeterM}m Protective Square and holding protesters back without baton violence. (Fictional Simulation)`,
     isFictionalDisclaimer: true,
   });
 
@@ -2133,7 +2420,7 @@ export function callMilitaryProtection(state: GameState): GameState {
     authorName: 'Mumbai Live Traffic & Civic',
     handle: '@MumbaiCivicLive',
     authorType: 'journalist',
-    content: `Military protection trucks and soldiers just escorted the 100-person tax protest safely clear of the VIP SUV near ${locName}. Leader remained seated inside without baton clashes.`,
+    content: `Military protection trucks and soldiers just formed a Protective Square near ${locName}, holding back ${protest.crowdCount} protesters outside the perimeter without baton clashes.`,
     hashtags: ['#MilitaryProtection', '#Mumbai', '#CivicOrder'],
     sentiment: 'neutral',
   });
@@ -2408,7 +2695,7 @@ function defectPoliticianToRival(
   const newPartyShort = newParty?.shortName || 'Independent';
 
   // Clear player tickets held by this defecting candidate
-  for (const et of ['vidhan_sabha', 'lok_sabha', 'bmc'] as ElectionType[]) {
+  for (const et of ['vidhan_sabha', 'lok_sabha', 'bmc', 'municipal_corp', 'municipal_council'] as ElectionType[]) {
     for (const [cid, pid] of Object.entries(next.tickets[et])) {
       if (pid === pol.id) {
         delete next.tickets[et][cid];
@@ -2709,10 +2996,16 @@ export function reportPlayerCriminalOffense(
     againstPlayer: true,
     title: `PROTEST AGAINST YOU: ${title}`,
     reason: `${description} Citizens & civil groups demand immediate resignation outside ${locName}!`,
-    crowdCount: 16,
+    crowdCount: 48,
+    personality: 'aggressive',
+    aggressionLevel: 76,
+    armedLathiCount: 6,
     policeCalled: true,
+    policeOfficersDeployed: 10,
+    responseLevel: 'medium',
     currentOrder: 'cordon',
     startedDay: next.day,
+    durationSec: 0,
   };
 
   next.news.unshift({
@@ -2965,7 +3258,7 @@ export function executePartySplit(next: GameState, customTriggerReason?: string)
   }
 
   // Transfer tickets held by defecting candidates directly to the breakaway faction!
-  for (const et of ['vidhan_sabha', 'lok_sabha', 'bmc'] as ElectionType[]) {
+  for (const et of ['vidhan_sabha', 'lok_sabha', 'bmc', 'municipal_corp', 'municipal_council'] as ElectionType[]) {
     for (const c of next.constituencies[et]) {
       const parentShare = c.partyStrengths[oldParty.id] || 20;
       const rebelBoost = defectingList.some((d) => d.district === c.district) ? 1.15 : 0.72;
@@ -3013,10 +3306,17 @@ export function executePartySplit(next: GameState, customTriggerReason?: string)
     location: 'party_hq',
     title: `HISTORIC SPLIT: ${newPartyName} Formed After ${defectingList.length} Leaders Rebel!`,
     reason: splitRecord.summary,
-    crowdCount: 16,
-    policeCalled: false,
-    currentOrder: 'none',
+    crowdCount: 42,
+    personality: 'organised',
+    aggressionLevel: 64,
+    armedLathiCount: 6,
+    policeCalled: true,
+    policeOfficersDeployed: 12,
+    policeExitingVehicle: true,
+    responseLevel: 'low',
+    currentOrder: 'cordon',
     startedDay: next.day,
+    durationSec: 0,
   };
 
   next.news.unshift({
@@ -3363,7 +3663,7 @@ export function startOrAdvanceInfrastructureProject(
     );
     party.publicTrust = Math.min(99, Number((party.publicTrust + proj.trustBoost * 0.4).toFixed(1)));
 
-    for (const type of ['vidhan_sabha', 'lok_sabha', 'bmc'] as ElectionType[]) {
+    for (const type of ['vidhan_sabha', 'lok_sabha', 'bmc', 'municipal_corp', 'municipal_council'] as ElectionType[]) {
       for (const c of next.constituencies[type]) {
         if (c.region === proj.regionFocus || c.district === proj.districtFocus) {
           c.campaignBoostByParty[party.id] =
@@ -3410,7 +3710,7 @@ export function startOrAdvanceInfrastructureProject(
   party.publicTrust = Math.min(99, Number((party.publicTrust + proj.trustBoost * 0.65).toFixed(1)));
   next.stateGovernment.publicSatisfaction = Math.min(100, next.stateGovernment.publicSatisfaction + 4);
 
-  for (const type of ['vidhan_sabha', 'lok_sabha', 'bmc'] as ElectionType[]) {
+  for (const type of ['vidhan_sabha', 'lok_sabha', 'bmc', 'municipal_corp', 'municipal_council'] as ElectionType[]) {
     for (const c of next.constituencies[type]) {
       const mult = c.district === proj.districtFocus ? 0.9 : c.region === proj.regionFocus ? 0.65 : 0.2;
       c.campaignBoostByParty[party.id] =
@@ -3652,10 +3952,17 @@ export function poachWinningCandidate(
         electionType === 'bmc' ? 'BMC HQ' : 'Vidhan Bhavan'
       }`,
       reason: `Rival parties accuse ${playerParty.shortName} of aggressive poaching after ${poachedInCycle} winning representatives switched sides.`,
-      crowdCount: 16,
-      policeCalled: false,
-      currentOrder: 'none',
+      crowdCount: 38,
+      personality: 'organised',
+      aggressionLevel: 58,
+      armedLathiCount: 4,
+      policeCalled: true,
+      policeOfficersDeployed: 12,
+      policeExitingVehicle: true,
+      responseLevel: 'low',
+      currentOrder: 'cordon',
       startedDay: next.day,
+      durationSec: 0,
     };
   }
 

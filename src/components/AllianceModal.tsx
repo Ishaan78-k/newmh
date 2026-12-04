@@ -116,9 +116,11 @@ export const AllianceModal: React.FC<AllianceModalProps> = ({ state, onUpdateSta
         <div className="px-4 sm:px-6 py-2.5 sm:py-3 border-b border-slate-800 bg-slate-900/40 flex items-center gap-2 overflow-x-auto shrink-0">
           {(
             [
-              { id: 'vidhan_sabha', label: 'Vidhan Sabha (288 Seats)' },
-              { id: 'lok_sabha', label: 'Lok Sabha (48 Seats)' },
-              { id: 'bmc', label: `BMC Municipal (${state.constituencies.bmc.length} Wards)` },
+              { id: 'vidhan_sabha', label: 'Vidhan Sabha (288)' },
+              { id: 'lok_sabha', label: 'Lok Sabha (48)' },
+              { id: 'bmc', label: `BMC (${state.constituencies.bmc.length})` },
+              { id: 'municipal_corp', label: `Municipal Corp (${state.constituencies.municipal_corp.length})` },
+              { id: 'municipal_council', label: `Municipal Council (${state.constituencies.municipal_council.length})` },
             ] as { id: ElectionType; label: string }[]
           ).map((e) => (
             <button

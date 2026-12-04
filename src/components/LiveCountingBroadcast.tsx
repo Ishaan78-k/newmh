@@ -12,6 +12,7 @@ import {
   Vote,
   X,
 } from 'lucide-react';
+import { enterOppositionMode } from '../engine/politicalCrisis';
 import {
   autoAssignPlayerTickets,
   initializeLiveElection,
@@ -27,6 +28,7 @@ interface LiveCountingBroadcastProps {
   onProceedToGovernance: () => void;
   onProceedToPoach?: () => void;
   onProceedToInternalVote?: () => void;
+  onProceedToOpposition?: () => void;
   onClose: () => void;
 }
 
@@ -38,6 +40,7 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
   onProceedToGovernance,
   onProceedToPoach,
   onProceedToInternalVote,
+  onProceedToOpposition,
   onClose,
 }) => {
   const [viewMode, setViewMode] = useState<BroadcastViewMode>('statewide');
@@ -180,7 +183,7 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
           <p className="text-sm text-slate-300">
             Select which Maharashtra election to open for 20-round live EVM & postal ballot counting. Any unassigned seats will automatically receive bench nominees before polling starts.
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             <button
               onClick={() => startFreshCounting('vidhan_sabha')}
               className="p-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-left cursor-pointer"
@@ -201,7 +204,25 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
             >
               <div className="text-sm font-bold text-pink-400">BMC Municipal</div>
               <div className="text-xs text-slate-300 mt-1">
-                {state.constituencies.bmc.length} Wards · Mayor Corporator Vote
+                {state.constituencies.bmc.length} Wards · Mayor Vote
+              </div>
+            </button>
+            <button
+              onClick={() => startFreshCounting('municipal_corp')}
+              className="p-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-left cursor-pointer"
+            >
+              <div className="text-sm font-bold text-emerald-400">Municipal Corps</div>
+              <div className="text-xs text-slate-300 mt-1">
+                {state.constituencies.municipal_corp.length} Wards · City Mayor
+              </div>
+            </button>
+            <button
+              onClick={() => startFreshCounting('municipal_council')}
+              className="p-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-violet-500/40 text-left cursor-pointer"
+            >
+              <div className="text-sm font-bold text-violet-400">Municipal Councils</div>
+              <div className="text-xs text-slate-300 mt-1">
+                {state.constituencies.municipal_council.length} Wards · Council President
               </div>
             </button>
           </div>
@@ -210,12 +231,48 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
     );
   }
 
+  const totalBallotsPool =
+    live.totalBallotsPool || seatList.reduce((acc, c) => acc + c.totalValidBallots, 0);
+  const notaTotalVotes =
+    live.notaTotalVotes ??
+    seatList.reduce((acc, c) => acc + (c.notaVotes || c.candidates.find((x) => x.isNota || x.partyId === 'nota')?.cumulativeVotes || 0), 0);
+  const partyVotesCounted = Object.values(live.voteTally).reduce((s, v) => s + v, 0);
+  const totalVotesCounted = partyVotesCounted + notaTotalVotes;
+  const remainingVotes = Math.max(0, totalBallotsPool - totalVotesCounted);
+
+  const playerWonOrLeading =
+    (live.seatTally[state.playerPartyId]?.won || 0) + (live.seatTally[state.playerPartyId]?.leading || 0);
+  const playerAllianceBlocSeats = state.alliances
+    .filter((a) => a.active && a.electionType === live.electionType && a.partnerPartyIds.includes(state.playerPartyId))
+    .reduce(
+      (sum, a) =>
+        a.partnerPartyIds.reduce(
+          (s2, pid) => s2 + (live.seatTally[pid]?.won || 0) + (live.seatTally[pid]?.leading || 0),
+          sum
+        ),
+      0
+    );
+  const playerBestBlocSeats = Math.max(playerWonOrLeading, playerAllianceBlocSeats);
+  const topPartyName = partyLeaderboard[0]?.party?.name || 'Ruling Coalition';
+
+  const nextElectionRotation: Record<ElectionType, ElectionType> = {
+    vidhan_sabha: 'lok_sabha',
+    lok_sabha: 'bmc',
+    bmc: 'municipal_corp',
+    municipal_corp: 'municipal_council',
+    municipal_council: 'vidhan_sabha',
+  };
+
   const electionTitle =
     live.electionType === 'vidhan_sabha'
       ? 'MAHARASHTRA VIDHAN SABHA ELECTION'
       : live.electionType === 'lok_sabha'
       ? 'LOK SABHA — MAHARASHTRA'
-      : 'BRIHANMUMBAI MUNICIPAL CORPORATION (BMC)';
+      : live.electionType === 'bmc'
+      ? 'BRIHANMUMBAI MUNICIPAL CORPORATION (BMC)'
+      : live.electionType === 'municipal_corp'
+      ? 'MAHARASHTRA MUNICIPAL CORPORATIONS'
+      : 'MAHARASHTRA MUNICIPAL COUNCILS';
 
   return (
     <div className="fixed inset-0 z-30 bg-slate-950/95 flex items-center justify-center p-2 sm:p-4">
@@ -292,19 +349,42 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
                     Buy / Acquire Winners (+Seats)
                   </button>
                 )}
+                {live.electionType !== 'lok_sabha' && playerBestBlocSeats < live.majorityMark && onProceedToOpposition && (
+                  <button
+                    onClick={() => {
+                      soundEngine.playGavel();
+                      onUpdateState(
+                        (prev) => enterOppositionMode(prev, live.electionType, topPartyName),
+                        'Entered Opposition Politics Mode — Lead the Shadow Cabinet & prepare a comeback!'
+                      );
+                      onProceedToOpposition();
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Enter Opposition Politics Mode ({playerBestBlocSeats}/{live.majorityMark})
+                  </button>
+                )}
                 {live.electionType !== 'lok_sabha' && (
                   <button
                     onClick={onProceedToGovernance}
                     className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
                   >
-                    {live.electionType === 'bmc' ? <Landmark className="w-4 h-4" /> : <Crown className="w-4 h-4" />}
-                    {live.electionType === 'bmc'
-                      ? 'Proceed to BMC Mayor Vote'
+                    {live.electionType === 'bmc' ||
+                    live.electionType === 'municipal_corp' ||
+                    live.electionType === 'municipal_council' ? (
+                      <Landmark className="w-4 h-4" />
+                    ) : (
+                      <Crown className="w-4 h-4" />
+                    )}
+                    {live.electionType === 'bmc' ||
+                    live.electionType === 'municipal_corp' ||
+                    live.electionType === 'municipal_council'
+                      ? 'Proceed to Civic Mayor Vote'
                       : 'Proceed to CM & Cabinet Formation'}
                   </button>
                 )}
                 <button
-                  onClick={() => startFreshCounting(live.electionType === 'vidhan_sabha' ? 'lok_sabha' : live.electionType === 'lok_sabha' ? 'bmc' : 'vidhan_sabha')}
+                  onClick={() => startFreshCounting(nextElectionRotation[live.electionType])}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
                 >
                   Simulate Next Election
@@ -341,9 +421,17 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
               title={`Majority Mark: ${live.majorityMark}`}
             />
           </div>
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-amber-300 font-semibold truncate">{live.lastLeadChangeHeadline}</span>
-            <span className="font-mono-tabular text-slate-400 shrink-0">Majority: {live.majorityMark} Seats</span>
+            <div className="flex flex-wrap items-center gap-3 font-mono-tabular text-slate-300 shrink-0">
+              <span>Counted: {totalVotesCounted.toLocaleString()}</span>
+              <span className="text-slate-500">·</span>
+              <span>Remaining: {remainingVotes.toLocaleString()}</span>
+              <span className="text-slate-500">·</span>
+              <span className="text-amber-200">NOTA: {notaTotalVotes.toLocaleString()}</span>
+              <span className="text-slate-500">·</span>
+              <span>Majority: {live.majorityMark} Seats</span>
+            </div>
           </div>
         </div>
 
@@ -546,7 +634,8 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
                 {/* Candidate Vote Table */}
                 <div className="space-y-2.5">
                   {inspectedSeat.candidates.map((cand, idx) => {
-                    const p = state.parties[cand.partyId];
+                    const isNota = Boolean(cand.isNota || cand.partyId === 'nota');
+                    const p = isNota ? undefined : state.parties[cand.partyId];
                     const badge =
                       cand.status === 'WON'
                         ? 'WON'
@@ -565,7 +654,7 @@ export const LiveCountingBroadcast: React.FC<LiveCountingBroadcastProps> = ({
                                 {cand.candidateName}{' '}
                                 {cand.isRebel && <span className="text-rose-400 text-[10px]">(REBEL)</span>}
                               </div>
-                              <div className="text-[11px] text-slate-400">{p?.shortName}</div>
+                              <div className="text-[11px] text-slate-400">{isNota ? 'NOTA' : p?.shortName || 'IND'}</div>
                             </div>
                           </div>
                           <div className="text-right shrink-0 tabular-nums">

@@ -5,7 +5,15 @@ import {
   MinistryPortfolio,
   Party,
   Politician,
+  ReservedCategory,
 } from '../types/game';
+
+const RESERVED_CYCLE: ReservedCategory[] = ['General', 'General', 'OBC', 'Women', 'SC', 'General', 'ST', 'Women'];
+
+function pickReservedCategory(index: number, isTribalDistrict = false): ReservedCategory {
+  if (isTribalDistrict && index % 3 === 0) return 'ST';
+  return RESERVED_CYCLE[index % RESERVED_CYCLE.length];
+}
 
 export interface DistrictSpec {
   name: string;
@@ -1323,6 +1331,10 @@ export function generateVidhanSabhaConstituencies(partyIds: string[]): Constitue
         electionType: 'vidhan_sabha',
         district: dist.name,
         region: dist.region,
+        reservedCategory: pickReservedCategory(
+          num,
+          dist.name === 'Nandurbar' || dist.name === 'Gadchiroli' || dist.name === 'Palghar'
+        ),
         totalVoters: Math.round(265000 + rand() * 120000),
         baseTurnoutPct: Math.round((dist.urbanBias > 0.7 ? 52 : 64) + rand() * 12),
         incumbentPartyId: incumbent,
@@ -1357,6 +1369,10 @@ export function generateLokSabhaConstituencies(partyIds: string[]): Constituency
       electionType: 'lok_sabha',
       district: spec.district,
       region: spec.region,
+      reservedCategory: pickReservedCategory(
+        spec.number,
+        spec.district === 'Nandurbar' || spec.district === 'Gadchiroli' || spec.district === 'Palghar'
+      ),
       totalVoters: Math.round(1650000 + rand() * 450000),
       baseTurnoutPct: Math.round((spec.isUrban ? 53 : 62) + rand() * 10),
       incumbentPartyId: spec.strongParties[0],
@@ -1400,6 +1416,7 @@ export function generateBMCWards(wardCount: number, partyIds: string[]): Constit
       electionType: 'bmc',
       district: isIslandCity ? 'Mumbai City' : 'Mumbai Suburban',
       region: 'Mumbai',
+      reservedCategory: pickReservedCategory(i),
       totalVoters: Math.round(42000 + rand() * 18000),
       baseTurnoutPct: Math.round(49 + rand() * 14),
       incumbentPartyId: strongOrder[i % 2],
@@ -1413,6 +1430,88 @@ export function generateBMCWards(wardCount: number, partyIds: string[]): Constit
   return wards;
 }
 
+export function generateMunicipalCorpWards(partyIds: string[], count = 120): Constituency[] {
+  const rand = seededRandom(410120);
+  const cities: Array<{ city: string; district: string; region: MaharashtraRegion; strong: string[] }> = [
+    { city: 'Pune PMC', district: 'Pune', region: 'Western Maharashtra', strong: ['bjp', 'ncp', 'ncp_sp', 'inc'] },
+    { city: 'Thane TMC', district: 'Thane', region: 'Konkan', strong: ['shs', 'bjp', 'ss_ubt', 'ncp_sp'] },
+    { city: 'Nagpur NMC', district: 'Nagpur', region: 'Vidarbha', strong: ['bjp', 'inc', 'ncp_sp'] },
+    { city: 'Nashik NMC', district: 'Nashik', region: 'North Maharashtra', strong: ['bjp', 'shs', 'ss_ubt', 'ncp'] },
+  ];
+  const wards: Constituency[] = [];
+  for (let i = 1; i <= count; i++) {
+    const spec = cities[(i - 1) % cities.length];
+    const baseStrengths: Record<string, number> = {};
+    for (const pid of partyIds) {
+      const idx = spec.strong.indexOf(pid);
+      let score = 12 + rand() * 15;
+      if (idx === 0) score += 26;
+      else if (idx === 1) score += 20;
+      else if (idx === 2) score += 13;
+      if (pid === 'ind') score = 8 + rand() * 10;
+      baseStrengths[pid] = Math.round(score);
+    }
+    wards.push({
+      id: `mc_w_${i}`,
+      number: i,
+      name: `${spec.city} Ward ${Math.ceil(i / cities.length)}`,
+      electionType: 'municipal_corp',
+      district: spec.district,
+      region: spec.region,
+      reservedCategory: pickReservedCategory(i),
+      totalVoters: Math.round(28000 + rand() * 14000),
+      baseTurnoutPct: Math.round(52 + rand() * 14),
+      incumbentPartyId: spec.strong[0],
+      partyStrengths: baseStrengths,
+      keyIssue: BMC_CIVIC_ISSUES[i % BMC_CIVIC_ISSUES.length],
+      isUrban: true,
+      campaignBoostByParty: {},
+    });
+  }
+  return wards;
+}
+
+export function generateMunicipalCouncilWards(partyIds: string[], count = 45): Constituency[] {
+  const rand = seededRandom(510045);
+  const towns: Array<{ town: string; district: string; region: MaharashtraRegion; strong: string[] }> = [
+    { town: 'Baramati NP', district: 'Pune', region: 'Western Maharashtra', strong: ['ncp_sp', 'ncp', 'bjp'] },
+    { town: 'Satara NP', district: 'Satara', region: 'Western Maharashtra', strong: ['bjp', 'ncp_sp', 'shs'] },
+    { town: 'Ratnagiri NP', district: 'Ratnagiri', region: 'Konkan', strong: ['shs', 'ss_ubt', 'bjp'] },
+    { town: 'Wardha NP', district: 'Wardha', region: 'Vidarbha', strong: ['bjp', 'inc'] },
+    { town: 'Latur Town NP', district: 'Latur', region: 'Marathwada', strong: ['inc', 'bjp'] },
+  ];
+  const wards: Constituency[] = [];
+  for (let i = 1; i <= count; i++) {
+    const spec = towns[(i - 1) % towns.length];
+    const baseStrengths: Record<string, number> = {};
+    for (const pid of partyIds) {
+      const idx = spec.strong.indexOf(pid);
+      let score = 14 + rand() * 16;
+      if (idx === 0) score += 24;
+      else if (idx === 1) score += 19;
+      if (pid === 'ind') score = 10 + rand() * 12;
+      baseStrengths[pid] = Math.round(score);
+    }
+    wards.push({
+      id: `np_w_${i}`,
+      number: i,
+      name: `${spec.town} Ward ${Math.ceil(i / towns.length)}`,
+      electionType: 'municipal_council',
+      district: spec.district,
+      region: spec.region,
+      reservedCategory: pickReservedCategory(i),
+      totalVoters: Math.round(6500 + rand() * 4500),
+      baseTurnoutPct: Math.round(63 + rand() * 14),
+      incumbentPartyId: spec.strong[0],
+      partyStrengths: baseStrengths,
+      keyIssue: BMC_CIVIC_ISSUES[i % BMC_CIVIC_ISSUES.length],
+      isUrban: false,
+      campaignBoostByParty: {},
+    });
+  }
+  return wards;
+}
+
 export function generateProceduralPoliticiansForRoster(
   parties: Record<string, Party>,
   existingPoliticians: Politician[]
@@ -1422,7 +1521,15 @@ export function generateProceduralPoliticiansForRoster(
   const usedNames = new Set<string>();
 
   for (const p of existingPoliticians) {
-    map[p.id] = p;
+    map[p.id] = {
+      ...p,
+      satisfaction: p.satisfaction ?? 72,
+      trust: p.trust ?? 74,
+      ambition: p.ambition ?? 64,
+      corruptionRisk: p.corruptionRisk ?? 18,
+      defectionProbability: p.defectionProbability ?? 8,
+      houseRole: p.position === 'MP' ? 'MP' : p.position === 'Corporator' ? 'Corporator' : 'MLA',
+    };
     usedNames.add(p.fullName);
   }
 
@@ -1435,6 +1542,7 @@ export function generateProceduralPoliticiansForRoster(
     'Youth Wing Leader',
     'Spokesperson',
     'MLA',
+    'MP',
     'Corporator',
   ];
 
@@ -1448,6 +1556,9 @@ export function generateProceduralPoliticiansForRoster(
       const fullName = createUniquePoliticianName(usedNames, isFemale, rand);
       const id = `pol_gen_${party.id}_${k}`;
       const seatName = dist.seatNames[k % dist.seatNames.length];
+      const pos = positions[k % positions.length];
+      const houseRole: Politician['houseRole'] =
+        pos === 'MP' || k % 7 === 0 ? 'MP' : pos === 'Corporator' ? 'Corporator' : 'MLA';
 
       map[id] = {
         id,
@@ -1457,7 +1568,7 @@ export function generateProceduralPoliticiansForRoster(
         avatarAttire: isFemale ? 'saree' : attires[k % 2],
         hasGlasses: k % 4 === 0,
         partyId: party.id,
-        position: positions[k % positions.length],
+        position: pos,
         district: dist.name,
         constituencyId: `vs_${slugifyId(seatName)}`,
         popularity: Math.round(52 + rand() * 28),
@@ -1472,6 +1583,12 @@ export function generateProceduralPoliticiansForRoster(
         status: 'active',
         previousWins: Math.floor(rand() * 3),
         bio: `${party.shortName} regional organizer active in ${dist.name} district.`,
+        satisfaction: Math.round(58 + rand() * 32),
+        trust: Math.round(60 + rand() * 30),
+        ambition: Math.round(40 + rand() * 52),
+        corruptionRisk: Math.round(12 + rand() * 55),
+        defectionProbability: Math.round(5 + rand() * 22),
+        houseRole,
       };
       idx++;
     }

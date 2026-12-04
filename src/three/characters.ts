@@ -4,8 +4,10 @@ export type CharacterArchetype =
   | 'main_leader'
   | 'police_officer'
   | 'military_soldier'
+  | 'paramedic'
   | 'politician'
   | 'protester'
+  | 'journalist'
   | 'civilian_man'
   | 'civilian_woman'
   | 'civilian_child';
@@ -19,7 +21,9 @@ export type HumanActionMode =
   | 'hit_recoil'
   | 'flee'
   | 'player_fight'
-  | 'knocked_down';
+  | 'knocked_down'
+  | 'handcuffed'
+  | 'treat_patient';
 
 export interface HumanRig {
   group: THREE.Group;
@@ -36,7 +40,11 @@ export interface HumanRig {
   headGroup: THREE.Group;
   scarfMesh?: THREE.Mesh;
   lathiMesh?: THREE.Mesh;
+  shieldMesh?: THREE.Group;
+  helmetMesh?: THREE.Group;
   placardGroup?: THREE.Group;
+  cameraGroup?: THREE.Group;
+  handcuffGroup?: THREE.Group;
   archetype: CharacterArchetype;
 }
 
@@ -73,6 +81,8 @@ export interface HumanCharacterOptions {
   hasMustache?: boolean;
   hasHeldLathi?: boolean;
   hasPlacard?: boolean;
+  hasShield?: boolean;
+  hasHelmet?: boolean;
   kurtaTexture?: THREE.Texture;
   uniformTexture?: THREE.Texture;
   scale?: number;
@@ -328,6 +338,32 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     tacBelt.position.y = 0.02;
     tacBelt.scale.set(1.13, 1, 0.8);
     torsoGroup.add(tacBelt);
+  } else if (archetype === 'paramedic') {
+    // High-visibility emergency medical responder vest + red cross emblem
+    const medVest = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.23, 0.21, 0.45, 14),
+      getCachedMaterial(mc, 'medVest', () =>
+        new THREE.MeshStandardMaterial({ color: '#0284C7', roughness: 0.55 })
+      )
+    );
+    medVest.position.y = 0.24;
+    medVest.scale.set(1.13, 1, 0.8);
+    torsoGroup.add(medVest);
+
+    const reflectStrip = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.236, 0.222, 0.06, 14),
+      new THREE.MeshBasicMaterial({ color: '#BEF264' })
+    );
+    reflectStrip.position.y = 0.16;
+    reflectStrip.scale.set(1.13, 1, 0.8);
+    torsoGroup.add(reflectStrip);
+
+    const crossMat = new THREE.MeshBasicMaterial({ color: '#EF4444' });
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.12, 0.02), crossMat);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.02), crossMat);
+    crossV.position.set(0.08, 0.34, 0.175);
+    crossH.position.set(0.08, 0.34, 0.175);
+    torsoGroup.add(crossV, crossH);
   } else if (archetype === 'protester') {
     // Casual street vest/shirt + protest headband or sash
     if (opts.scarfColor) {
@@ -365,6 +401,25 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     const bag = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.22), strapMat);
     bag.position.set(0.22, -0.02, -0.02);
     torsoGroup.add(bag);
+  } else if (archetype === 'journalist') {
+    // Press Vest + Media Press ID Badge
+    const pressVest = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.228, 0.21, 0.46, 14),
+      getCachedMaterial(mc, 'pressVest', () =>
+        new THREE.MeshStandardMaterial({ color: '#1E3A8A', roughness: 0.65 })
+      )
+    );
+    pressVest.position.y = 0.24;
+    pressVest.scale.set(1.13, 1, 0.8);
+    pressVest.castShadow = true;
+    torsoGroup.add(pressVest);
+
+    const pressBadge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.08, 0.02),
+      new THREE.MeshBasicMaterial({ color: '#FACC15' })
+    );
+    pressBadge.position.set(0.08, 0.36, 0.175);
+    torsoGroup.add(pressBadge);
   } else {
     // Standard Politician Nehru Jacket
     const jacket = new THREE.Mesh(new THREE.CylinderGeometry(0.228, 0.21, 0.48, 14), lowerMat);
@@ -419,8 +474,8 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
   const rightArm = makeArm(0.275);
 
   let lathiMesh: THREE.Mesh | undefined;
-  if (archetype === 'police_officer' && opts.hasHeldLathi) {
-    // Full-length riot wooden lathi held in right hand for crowd control & lathi charge
+  if ((archetype === 'police_officer' || archetype === 'protester') && opts.hasHeldLathi) {
+    // Full-length wooden lathi held in right hand
     lathiMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.022, 0.026, 0.92, 10),
       new THREE.MeshStandardMaterial({ color: '#6B4226', roughness: 0.42 })
@@ -429,6 +484,48 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     lathiMesh.position.set(0, -0.28, 0.34);
     lathiMesh.castShadow = true;
     rightArm.elbowPivot.add(lathiMesh);
+  }
+
+  let shieldMesh: THREE.Group | undefined;
+  if (archetype === 'police_officer') {
+    // Translucent Lexan Police Riot Shield mounted on Left Forearm (toggled via responseLevel!)
+    shieldMesh = new THREE.Group();
+    const shieldMat = getCachedMaterial(mc, 'riotShieldPoly', () =>
+      new THREE.MeshStandardMaterial({
+        color: '#1E3A8A',
+        roughness: 0.22,
+        metalness: 0.25,
+        transparent: true,
+        opacity: 0.72,
+      })
+    );
+    const shieldPlate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.78, 0.035), shieldMat);
+    const shieldStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.08, 0.042),
+      new THREE.MeshBasicMaterial({ color: '#FACC15' })
+    );
+    shieldStripe.position.y = 0.16;
+    shieldMesh.add(shieldPlate, shieldStripe);
+    shieldMesh.position.set(-0.08, -0.14, 0.16);
+    shieldMesh.visible = Boolean(opts.hasShield);
+    leftArm.elbowPivot.add(shieldMesh);
+  }
+
+  let cameraGroup: THREE.Group | undefined;
+  if (archetype === 'journalist') {
+    cameraGroup = new THREE.Group();
+    const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.36), leatherBlackMat);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.12, 10), metalSilverMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(0, 0, 0.22);
+    const recLed = new THREE.Mesh(
+      new THREE.SphereGeometry(0.02, 6, 6),
+      new THREE.MeshBasicMaterial({ color: '#EF4444' })
+    );
+    recLed.position.set(0.06, 0.09, 0.05);
+    cameraGroup.add(camBody, lens, recLed);
+    cameraGroup.position.set(0.02, -0.1, 0.2);
+    rightArm.elbowPivot.add(cameraGroup);
   }
 
   let placardGroup: THREE.Group | undefined;
@@ -588,6 +685,28 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     headGroup.add(bindi);
   }
 
+  let helmetMesh: THREE.Group | undefined;
+  if (archetype === 'police_officer') {
+    helmetMesh = new THREE.Group();
+    const riotShell = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      getCachedMaterial(mc, 'riotHelmetShell', () =>
+        new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.28, metalness: 0.35 })
+      )
+    );
+    riotShell.position.set(0, 0.25, 0);
+    const visor = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.185, 0.185, 0.12, 12, 1, true, -Math.PI * 0.35, Math.PI * 0.7),
+      getCachedMaterial(mc, 'riotVisor', () =>
+        new THREE.MeshStandardMaterial({ color: '#93C5FD', transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+      )
+    );
+    visor.position.set(0, 0.22, 0.01);
+    helmetMesh.add(riotShell, visor);
+    helmetMesh.visible = Boolean(opts.hasHelmet);
+    headGroup.add(helmetMesh);
+  }
+
   torsoGroup.add(headGroup);
 
   if (opts.disableCastShadow) {
@@ -597,6 +716,17 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
       }
     });
   }
+
+  const handcuffGroup = new THREE.Group();
+  const cuffRingL = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.013, 6, 12), metalSilverMat);
+  const cuffRingR = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.013, 6, 12), metalSilverMat);
+  const cuffChain = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.018, 0.018), metalSilverMat);
+  cuffRingL.position.set(-0.065, 0.04, 0.29);
+  cuffRingR.position.set(0.065, 0.04, 0.29);
+  cuffChain.position.set(0, 0.04, 0.29);
+  handcuffGroup.add(cuffRingL, cuffRingR, cuffChain);
+  handcuffGroup.visible = false;
+  torsoGroup.add(handcuffGroup);
 
   return {
     group,
@@ -613,9 +743,18 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     headGroup,
     scarfMesh,
     lathiMesh,
+    shieldMesh,
+    helmetMesh,
     placardGroup,
+    cameraGroup,
+    handcuffGroup,
     archetype,
   };
+}
+
+export function setPoliceRiotGear(rig: HumanRig, showShield: boolean, showHelmet: boolean): void {
+  if (rig.shieldMesh) rig.shieldMesh.visible = showShield;
+  if (rig.helmetMesh) rig.helmetMesh.visible = showHelmet;
 }
 
 export function animateHumanRig(
@@ -729,6 +868,43 @@ export function animateHumanRig(
     rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.65, dampFactor);
     rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.65, dampFactor);
     rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.65, dampFactor);
+    return;
+  }
+
+  if (mode === 'treat_patient') {
+    // Paramedic kneeling beside casualty administering first aid
+    const check = Math.sin(time * 5.2 + phaseOffset);
+    rig.hipGroup.position.y = THREE.MathUtils.lerp(rig.hipGroup.position.y, 0.56, dampFactor);
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.42, dampFactor);
+    rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, check * 0.14, dampFactor);
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, -0.95, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -0.45, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, 1.45, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, 1.35, dampFactor);
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.95 + check * 0.15, dampFactor);
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.95 - check * 0.15, dampFactor);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.45, dampFactor);
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.45, dampFactor);
+    return;
+  }
+
+  if (mode === 'handcuffed') {
+    // Handcuffed suspect walking slowly or standing with wrists bound together in front
+    const cycle = time * 5.8 + phaseOffset;
+    const walkAmt = speedNormalized > 0.05 ? Math.min(0.38, speedNormalized * 0.45) : 0;
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, Math.sin(cycle) * walkAmt, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -Math.sin(cycle) * walkAmt, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, walkAmt > 0 ? Math.max(0, -Math.cos(cycle)) * 0.4 : 0, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, walkAmt > 0 ? Math.max(0, Math.cos(cycle)) * 0.4 : 0, dampFactor);
+    rig.hipGroup.position.y = 0.87 + (walkAmt > 0 ? Math.abs(Math.sin(cycle)) * 0.02 : 0);
+    rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.09, dampFactor);
+    rig.headGroup.rotation.x = THREE.MathUtils.lerp(rig.headGroup.rotation.x, 0.22, dampFactor);
+    rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.52, dampFactor);
+    rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.52, dampFactor);
+    rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, -0.26, dampFactor);
+    rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, 0.26, dampFactor);
+    rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.82, dampFactor);
+    rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.82, dampFactor);
     return;
   }
 

@@ -11,6 +11,8 @@ import {
   createWoodParquetTexture,
 } from './textures';
 
+import { InteractiveTargetInfo } from '../types/game';
+
 export interface BuildingCollider {
   minX: number;
   maxX: number;
@@ -24,19 +26,7 @@ export interface InteractiveZonePoint {
   radius: number;
   label: string;
   subtitle: string;
-  actionType:
-    | 'enter_hq'
-    | 'exit_hq'
-    | 'enter_bungalow'
-    | 'exit_bungalow'
-    | 'open_party'
-    | 'open_alliance'
-    | 'open_campaign'
-    | 'open_counting'
-    | 'open_government'
-    | 'open_bmc'
-    | 'open_manifesto'
-    | 'open_comms';
+  actionType: InteractiveTargetInfo['actionType'];
   roomName?: string;
 }
 
@@ -57,6 +47,7 @@ export interface CityBuildResult {
   seaUniforms: { uTime: { value: number } };
   infrastructureNodes: Record<InfrastructureProjectId, InfraNodePair>;
   metroTrainGroup: THREE.Group;
+  setCompoundSecurityVisuals: (residenceGatesClosed: boolean, hqGatesClosed: boolean, cctvActive: boolean) => void;
 }
 
 function addCollider(colliders: BuildingCollider[], cx: number, cz: number, halfW: number, halfD: number) {
@@ -315,6 +306,30 @@ export function buildMumbaiCivicDistrict(
   hqBanner.position.set(0, 7.6, 5.82);
   partyHq.add(hqBanner);
 
+  const hqGatePivot = new THREE.Group();
+  hqGatePivot.position.set(14.5, 0, -9.8);
+  const gateBarMat = new THREE.MeshStandardMaterial({ color: '#1E293B', metalness: 0.78, roughness: 0.25 });
+  const hqGateLeaf = new THREE.Mesh(new THREE.BoxGeometry(7.0, 1.85, 0.16), gateBarMat);
+  hqGateLeaf.position.set(3.5, 0.92, 0);
+  hqGateLeaf.castShadow = true;
+  hqGatePivot.add(hqGateLeaf);
+  cityGroup.add(hqGatePivot);
+
+  const cctvLedMats: THREE.MeshBasicMaterial[] = [];
+  const addCctvPole = (cx: number, cz: number) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.6, 8), gateBarMat);
+    post.position.set(cx, 1.8, cz);
+    const camBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.34), hqStoneMat);
+    camBox.position.set(cx, 3.65, cz + 0.15);
+    const ledMat = new THREE.MeshBasicMaterial({ color: '#22C55E' });
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 6), ledMat);
+    led.position.set(cx + 0.08, 3.7, cz + 0.32);
+    cctvLedMats.push(ledMat);
+    cityGroup.add(post, camBox, led);
+  };
+  addCctvPole(13.2, -9.4);
+  addCctvPole(22.8, -9.4);
+
   const hqBeacon = createBeaconRing('#10B981');
   hqBeacon.position.set(0, 0.06, 8.8);
   partyHq.add(hqBeacon);
@@ -571,6 +586,17 @@ export function buildMumbaiCivicDistrict(
     bungalowExt.add(hedge);
   });
 
+  // Compound Iron Security Gate across Bungalow Driveway + CCTV Cameras
+  const resGatePivot = new THREE.Group();
+  resGatePivot.position.set(-25.4, 0, 36.2);
+  const resGateLeaf = new THREE.Mesh(new THREE.BoxGeometry(8.2, 1.9, 0.18), gateBarMat);
+  resGateLeaf.position.set(4.1, 0.95, 0);
+  resGateLeaf.castShadow = true;
+  resGatePivot.add(resGateLeaf);
+  cityGroup.add(resGatePivot);
+  addCctvPole(-26.0, 36.4);
+  addCctvPole(-16.2, 36.4);
+
   const bungalowBeacon = createBeaconRing('#22C55E');
   bungalowBeacon.position.set(-3.5, 0.18, -6.8);
   bungalowExt.add(bungalowBeacon);
@@ -588,10 +614,62 @@ export function buildMumbaiCivicDistrict(
   });
 
   // =========================================================
-  // 8B. COMMERCIAL & RESIDENTIAL CITY BLOCKS + HORIZON SKYLINE
+  // 8B. MLA/MP OFFICE, CORRUPTION DESK & OPPOSITION HQ ANNEX (56, 44)
+  // =========================================================
+  const mlaComplex = new THREE.Group();
+  mlaComplex.position.set(56, 0, 44);
+  const mlaFacade = createFacadeTexture('#E2E8F0', '#1E293B', '#475569', 4, 5, maxAniso);
+  const mlaBody = new THREE.Mesh(
+    new THREE.BoxGeometry(14, 11.5, 16),
+    new THREE.MeshStandardMaterial({ map: mlaFacade, roughness: 0.58, metalness: 0.1 })
+  );
+  mlaBody.position.y = 5.75;
+  mlaBody.castShadow = true;
+  mlaBody.receiveShadow = true;
+  mlaComplex.add(mlaBody);
+
+  const mlaSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(8.6, 2.1),
+    new THREE.MeshBasicMaterial({
+      map: createLandmarkSignTexture('MLA / MP OFFICE & PRESS', 'Corruption Probe & Opposition HQ', '#F59E0B', maxAniso),
+    })
+  );
+  mlaSign.rotation.y = -Math.PI / 2;
+  mlaSign.position.set(-7.15, 5.4, 0);
+  mlaComplex.add(mlaSign);
+
+  const mlaBeacon = createBeaconRing('#EF4444');
+  mlaBeacon.position.set(-9.5, 0.06, -3.0);
+  const oppBeacon = createBeaconRing('#38BDF8');
+  oppBeacon.position.set(-9.5, 0.06, 4.0);
+  mlaComplex.add(mlaBeacon, oppBeacon);
+  clickableMeshes.push(mlaBody, mlaSign, mlaBeacon, oppBeacon);
+  cityGroup.add(mlaComplex);
+  addCollider(colliders, 56, 44, 7.4, 8.4);
+
+  zones.push(
+    {
+      id: 'zone_mla_office',
+      position: new THREE.Vector3(46.5, 0, 41),
+      radius: 4.5,
+      label: 'MLA / MP Office & Investigation Scene',
+      subtitle: 'Inspect Corruption Case, Question Police Investigators & Press',
+      actionType: 'open_corruption_console',
+    },
+    {
+      id: 'zone_opposition_hq',
+      position: new THREE.Vector3(46.5, 0, 48),
+      radius: 4.5,
+      label: 'Opposition Headquarters & Press Wing',
+      subtitle: 'Shadow Cabinet, Question Hour & Comeback Mobilization',
+      actionType: 'open_opposition_hq',
+    }
+  );
+
+  // =========================================================
+  // 8C. COMMERCIAL & RESIDENTIAL CITY BLOCKS + HORIZON SKYLINE
   // =========================================================
   const blockSpecs = [
-    { x: 56, z: 44, w: 14, h: 12, d: 16, base: '#E2E8F0', win: '#334155' },
     { x: 18, z: -48, w: 16, h: 19, d: 14, base: '#94A3B8', win: '#0F172A' },
     // Distant background skyline
     { x: 92, z: -40, w: 18, h: 32, d: 18, base: '#64748B', win: '#0F172A' },
@@ -967,6 +1045,16 @@ export function buildMumbaiCivicDistrict(
 
   clickableMeshes.push(viaduct, bridgeDeck, hospMain, itComp, waterComp, coastalComp);
 
+  const setCompoundSecurityVisuals = (
+    residenceGatesClosed: boolean,
+    hqGatesClosed: boolean,
+    cctvActive: boolean
+  ) => {
+    resGatePivot.rotation.y = residenceGatesClosed ? 0 : -Math.PI * 0.48;
+    hqGatePivot.rotation.y = hqGatesClosed ? 0 : -Math.PI * 0.48;
+    cctvLedMats.forEach((m) => m.color.set(cctvActive ? '#22C55E' : '#EF4444'));
+  };
+
   return {
     cityGroup,
     colliders,
@@ -978,6 +1066,7 @@ export function buildMumbaiCivicDistrict(
     seaUniforms,
     infrastructureNodes,
     metroTrainGroup,
+    setCompoundSecurityVisuals,
   };
 }
 

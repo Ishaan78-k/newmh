@@ -1,17 +1,34 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AllianceModal } from './components/AllianceModal';
 import { CandidateCampaignModal } from './components/CandidateCampaignModal';
+import { CorruptionInvestigationModal } from './components/CorruptionInvestigationModal';
+import { EmergencyPartyMeetingModal } from './components/EmergencyPartyMeetingModal';
 import { ForcedResignationModal } from './components/ForcedResignationModal';
 import { ActivePanelId, GameHUD } from './components/GameHUD';
 import { GovernmentCabinetModal, GovModalMode } from './components/GovernmentCabinetModal';
 import { LeaderVisitModal } from './components/LeaderVisitModal';
 import { LiveCountingBroadcast } from './components/LiveCountingBroadcast';
 import { ManifestoNewsHistoryModal } from './components/ManifestoNewsHistoryModal';
+import { OppositionHqModal } from './components/OppositionHqModal';
 import { PartyManagementModal } from './components/PartyManagementModal';
 import { PauseSaveModal } from './components/PauseSaveModal';
+import { SecurityPoliticalDashboardModal } from './components/SecurityPoliticalDashboardModal';
 import { SocialAndMessagesModal } from './components/SocialAndMessagesModal';
 import { TitleScreen } from './components/TitleScreen';
 import { soundEngine } from './engine/audio';
+import {
+  markVisitedCorruptionScene,
+  openEmergencyPartyMeeting,
+  resolveNoConfidenceVote,
+} from './engine/politicalCrisis';
+import {
+  ConvoyTacticalOptionId,
+  createDefaultSecurityTelemetry,
+  executeConvoyTacticalOption,
+  recoverFromSecurityCollapse,
+  setPoliceResponseLevel,
+  stepSecurityAndCrowdPressure,
+} from './engine/securitySimulation';
 import {
   acceptForcedResignationAndAppointCaretaker,
   callMilitaryProtection,
@@ -24,6 +41,7 @@ import {
   NewCampaignConfig,
   reportPlayerCriminalOffense,
   resolveLeaderConversation,
+  startNewElectionCycle,
 } from './engine/simulation';
 import {
   autosaveGame,
@@ -35,12 +53,30 @@ import {
 import { MumbaiWorldEngine } from './three/WorldScene';
 import {
   CriminalOffenseType,
+  ElectionType,
   GameState,
   InteractiveTargetInfo,
+  PoliceResponseLevel,
   Politician,
   ProtestLocationId,
   SaveSlotMetadata,
+  WorldMapSnapshot,
 } from './types/game';
+
+const EMPTY_MAP_SNAPSHOT: WorldMapSnapshot = {
+  playerX: -30,
+  playerZ: 14,
+  vipX: -34,
+  vipZ: 14,
+  inVehicle: false,
+  protestActive: false,
+  protestCenterX: -17,
+  protestCenterZ: -4.8,
+  policePositions: [],
+  militaryPositions: [],
+  protesterPositions: [],
+  perimeterRadiusM: 100,
+};
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -91,6 +127,14 @@ function AppContent() {
   const [convoyActive, setConvoyActive] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [worldMapSnapshot, setWorldMapSnapshot] = useState<WorldMapSnapshot>(EMPTY_MAP_SNAPSHOT);
+  const [arrestSequenceInfo, setArrestSequenceInfo] = useState<{
+    active: boolean;
+    politicianName: string;
+    houseRole: string;
+    amountCr: number;
+    stageLabel: string;
+  } | null>(null);
   const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -176,6 +220,19 @@ function AppContent() {
         setCommsTab('messages');
         setActivePanel('comms');
         break;
+      case 'open_security_dashboard':
+        setActivePanel('security_dashboard');
+        break;
+      case 'open_emergency_meeting':
+        setGameState((prev) => (prev ? openEmergencyPartyMeeting(prev, 'residence') : prev));
+        setActivePanel('emergency_meeting');
+        break;
+      case 'open_corruption_console':
+        setActivePanel('corruption_console');
+        break;
+      case 'open_opposition_hq':
+        setActivePanel('opposition_hq');
+        break;
       case 'toggle_vehicle':
         worldRef.current?.toggleVehicleMode();
         setGameState((prev) => (prev ? { ...prev, worldZone: 'mumbai_city' } : prev));
@@ -230,6 +287,9 @@ function AppContent() {
         );
         showToast(`${leaderName} arrived in their car! Press E or tap Talk Now to meet.`);
       },
+      onArrestSequenceStateChange: (info) => {
+        setArrestSequenceInfo(info);
+      },
       onWebGLContextError: (msg) => setWebglError(msg),
     });
     worldRef.current = engine;
@@ -245,7 +305,11 @@ function AppContent() {
     const engine = worldRef.current;
     if (!engine) return;
     engine.setTitlePanMode(!gameState);
-    engine.setPaused(Boolean(activePanel) || Boolean(gameState?.criminalCase?.forcedResigned));
+    engine.setPaused(
+      Boolean(activePanel) ||
+        Boolean(gameState?.criminalCase?.forcedResigned) ||
+        Boolean(gameState?.security?.securityCollapseGameOver)
+    );
   }, [gameState, activePanel]);
 
   // Sync party colors & HQ banner when player party changes
@@ -278,6 +342,52 @@ function AppContent() {
   useEffect(() => {
     worldRef.current?.syncProtestState(gameState?.protest ?? null);
   }, [gameState?.protest]);
+
+  // Sync 3D Security Telemetry (Perimeter Square, Gate Locks, Military Ring, Graphics Quality & Dissident Meeting Sitters)
+  useEffect(() => {
+    if (!gameState) return;
+    worldRef.current?.syncSecurityTelemetry(
+      gameState.security || createDefaultSecurityTelemetry(),
+      gameState.graphicsQuality || 'high',
+      Boolean(gameState.dissatisfiedMeeting?.activeMeetingOpen) || activePanel === 'emergency_meeting'
+    );
+  }, [
+    gameState?.security,
+    gameState?.graphicsQuality,
+    gameState?.dissatisfiedMeeting?.activeMeetingOpen,
+    activePanel,
+  ]);
+
+  // Live 1.5s Crowd Pressure & Security Simulation Loop
+  useEffect(() => {
+    if (!gameState || activePanel || gameState.criminalCase?.forcedResigned || gameState.security?.securityCollapseGameOver) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setGameState((prev) => {
+        if (!prev) return prev;
+        const sec = prev.security || createDefaultSecurityTelemetry();
+        const needsTick =
+          Boolean(prev.protest?.active) ||
+          sec.crowdPressure < 100 ||
+          sec.policeStrength < 100 ||
+          sec.militaryFatigue > 0;
+        if (!needsTick) return prev;
+        return stepSecurityAndCrowdPressure(prev, 1.5);
+      });
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [Boolean(gameState), activePanel, gameState?.criminalCase?.forcedResigned, gameState?.security?.securityCollapseGameOver]);
+
+  // Periodic 400ms 2D Tactical Minimap Snapshot Polling from Three.js engine
+  useEffect(() => {
+    if (!gameState) return;
+    const snapTimer = window.setInterval(() => {
+      const snap = worldRef.current?.getWorldMapSnapshot();
+      if (snap) setWorldMapSnapshot(snap);
+    }, 400);
+    return () => window.clearInterval(snapTimer);
+  }, [Boolean(gameState)]);
 
   // Sync 3D Infrastructure Projects (Metro, Coastal Road, Sea Link, Hospital, Solar Grid, IT Hub)
   useEffect(() => {
@@ -463,7 +573,7 @@ function AppContent() {
         ...callMilitaryProtection(prev),
         worldZone: 'mumbai_city',
       }),
-      'Military Convoy & Soldiers deployed! Escorting the 100 protesters clear safely while you stay inside the car.'
+      'Military Convoy & Soldiers deployed! Protective Square holding the crowd back safely outside the perimeter.'
     );
   }, [updateGameState]);
 
@@ -630,6 +740,101 @@ function AppContent() {
     showToast('Visitor departed in their vehicle.');
   }, [showToast]);
 
+  const handlePoliceResponseLevel = useCallback(
+    (level: PoliceResponseLevel) => {
+      if (level === 'medium' || level === 'high') {
+        soundEngine.playSirenBurst();
+      } else {
+        soundEngine.playWhistle();
+      }
+      let summaryMsg = '';
+      updateGameState((prev) => {
+        const res = setPoliceResponseLevel(prev, level);
+        summaryMsg = res.summary;
+        return { ...res.nextState, worldZone: 'mumbai_city' };
+      });
+      if (summaryMsg) showToast(summaryMsg);
+    },
+    [updateGameState, showToast]
+  );
+
+  const handleConvoyOption = useCallback(
+    (option: ConvoyTacticalOptionId) => {
+      soundEngine.playWhistle();
+      let summaryMsg = '';
+      let authorized = false;
+      updateGameState((prev) => {
+        const res = executeConvoyTacticalOption(prev, option);
+        summaryMsg = res.summary;
+        authorized = res.authorized;
+        return res.nextState;
+      });
+      if (option === 'alternative_exit' && authorized) {
+        worldRef.current?.escapeAlternativeRoute();
+      } else if (option === 'military_assistance' && authorized) {
+        worldRef.current?.focusOnCarProtest();
+      }
+      if (summaryMsg) showToast(summaryMsg);
+    },
+    [updateGameState, showToast]
+  );
+
+  const handleRecoverSecurityCollapse = useCallback(() => {
+    soundEngine.playClick();
+    updateGameState(
+      (prev) => recoverFromSecurityCollapse(prev),
+      'VIP evacuated to Living Bungalow medical suite — security ring rebuilt.'
+    );
+    worldRef.current?.setWorldZone('living_bungalow_interior');
+  }, [updateGameState]);
+
+  const handleVisitCorruptionScene3D = useCallback(
+    (caseId: string) => {
+      soundEngine.playClick();
+      setActivePanel(null);
+      let summaryMsg = '';
+      updateGameState((prev) => {
+        const res = markVisitedCorruptionScene(prev, caseId);
+        summaryMsg = res.summary;
+        return { ...res.nextState, worldZone: 'mumbai_city' };
+      });
+      worldRef.current?.setWorldZone('mumbai_city');
+      worldRef.current?.teleportToLandmark('zone_mla_office');
+      if (summaryMsg) showToast(summaryMsg);
+    },
+    [updateGameState, showToast]
+  );
+
+  const handleResolveNoConfidenceFromMeeting = useCallback(() => {
+    soundEngine.playGavel();
+    let survived = true;
+    let summaryMsg = '';
+    updateGameState((prev) => {
+      const res = resolveNoConfidenceVote(prev);
+      survived = res.survived;
+      summaryMsg = res.summary;
+      return res.nextState;
+    });
+    if (!survived) {
+      setActivePanel('opposition_hq');
+    } else {
+      setActivePanel(null);
+    }
+    if (summaryMsg) showToast(summaryMsg);
+  }, [updateGameState, showToast]);
+
+  const handleLaunchComebackElection = useCallback(
+    (electionType: ElectionType) => {
+      soundEngine.playBroadcastChime();
+      updateGameState(
+        (prev) => startNewElectionCycle(prev, electionType),
+        `Fresh ${electionType.replace('_', ' ').toUpperCase()} schedule announced — prepare alliance & tickets!`
+      );
+      setActivePanel('campaign');
+    },
+    [updateGameState]
+  );
+
   const handleTouchMove = useCallback((x: number, y: number, sprint = false) => {
     worldRef.current?.setTouchMoveInput(x, y, sprint);
   }, []);
@@ -656,6 +861,7 @@ function AppContent() {
         <>
           <GameHUD
             state={gameState}
+            mapSnapshot={worldMapSnapshot}
             nearestTarget={nearestTarget}
             activePanel={activePanel}
             muted={muted}
@@ -669,10 +875,24 @@ function AppContent() {
             onOpenPanel={(panel, nextCommsTab) => {
               soundEngine.playClick();
               if (panel === 'government') {
-                setGovInitialMode(gameState.activeElectionType === 'bmc' ? 'bmc' : 'state');
+                const isCivic =
+                  gameState.activeElectionType === 'bmc' ||
+                  gameState.activeElectionType === 'municipal_corp' ||
+                  gameState.activeElectionType === 'municipal_council';
+                setGovInitialMode(isCivic ? 'bmc' : 'state');
               }
               if (panel === 'comms' && nextCommsTab) {
                 setCommsTab(nextCommsTab);
+              }
+              if (panel === 'emergency_meeting') {
+                setGameState((prev) =>
+                  prev
+                    ? openEmergencyPartyMeeting(
+                        prev,
+                        prev.worldZone === 'party_hq_interior' ? 'party_hq' : 'residence'
+                      )
+                    : prev
+                );
               }
               setActivePanel(panel);
             }}
@@ -691,10 +911,15 @@ function AppContent() {
             onCallPolice={handleCallPolice}
             onCallMilitary={handleCallMilitary}
             onPoliceOrder={handlePoliceOrder}
+            onPoliceResponseLevel={handlePoliceResponseLevel}
+            onConvoyOption={handleConvoyOption}
+            onRecoverSecurityCollapse={handleRecoverSecurityCollapse}
             onFocusProtest={handleFocusProtest}
             onTriggerControversialOrder={handleTriggerControversialOrder}
             onTriggerFight={handleTriggerFight}
             onSubmitResignation={handleSubmitResignation}
+            arrestSequenceInfo={arrestSequenceInfo}
+            onSkipArrestSequence={() => worldRef.current?.skipArrestCutscene()}
             toastMessage={toastMessage}
           />
 
@@ -728,7 +953,9 @@ function AppContent() {
               state={gameState}
               onUpdateState={updateGameState}
               onProceedToGovernance={() => {
-                setGovInitialMode(gameState.liveElection?.electionType === 'bmc' ? 'bmc' : 'state');
+                const et = gameState.liveElection?.electionType;
+                const isCivic = et === 'bmc' || et === 'municipal_corp' || et === 'municipal_council';
+                setGovInitialMode(isCivic ? 'bmc' : 'state');
                 setActivePanel('government');
               }}
               onProceedToPoach={() => {
@@ -739,6 +966,7 @@ function AppContent() {
                 setGovInitialMode('voting');
                 setActivePanel('government');
               }}
+              onProceedToOpposition={() => setActivePanel('opposition_hq')}
               onClose={() => setActivePanel(null)}
             />
           )}
@@ -749,6 +977,7 @@ function AppContent() {
               initialMode={govInitialMode}
               onUpdateState={updateGameState}
               onFocusProtest={handleFocusProtest}
+              onOpenOppositionHq={() => setActivePanel('opposition_hq')}
               onClose={() => setActivePanel(null)}
             />
           )}
@@ -776,6 +1005,66 @@ function AppContent() {
               onSummonLeader={handleSummonLeader}
               onResolveConversation={handleResolveLeaderConversation}
               onDismissVisitor={handleDismissVisitor}
+              onClose={() => setActivePanel(null)}
+            />
+          )}
+
+          {activePanel === 'security_dashboard' && (
+            <SecurityPoliticalDashboardModal
+              state={gameState}
+              snapshot={worldMapSnapshot}
+              onUpdateState={updateGameState}
+              onOpenEmergencyMeeting={() => {
+                setGameState((prev) => (prev ? openEmergencyPartyMeeting(prev, 'residence') : prev));
+                setActivePanel('emergency_meeting');
+              }}
+              onOpenCorruptionConsole={() => setActivePanel('corruption_console')}
+              onClose={() => setActivePanel(null)}
+            />
+          )}
+
+          {activePanel === 'emergency_meeting' && (
+            <EmergencyPartyMeetingModal
+              state={gameState}
+              onUpdateState={updateGameState}
+              onResolveNoConfidence={handleResolveNoConfidenceFromMeeting}
+              onClose={() => {
+                setGameState((prev) =>
+                  prev && prev.dissatisfiedMeeting
+                    ? { ...prev, dissatisfiedMeeting: { ...prev.dissatisfiedMeeting, activeMeetingOpen: false } }
+                    : prev
+                );
+                setActivePanel(null);
+              }}
+            />
+          )}
+
+          {activePanel === 'corruption_console' && (
+            <CorruptionInvestigationModal
+              state={gameState}
+              onUpdateState={updateGameState}
+              onVisitScene3D={handleVisitCorruptionScene3D}
+              onExecuteArrest3D={(c) => {
+                setActivePanel(null);
+                soundEngine.playSirenBurst();
+                worldRef.current?.startCorruptionArrestScene(
+                  c.politicianName,
+                  c.houseRole,
+                  c.amountCr
+                );
+                showToast(
+                  `LIVE ACB ARREST: Police arresting ${c.houseRole} ${c.politicianName} outside Constituency Office!`
+                );
+              }}
+              onClose={() => setActivePanel(null)}
+            />
+          )}
+
+          {activePanel === 'opposition_hq' && (
+            <OppositionHqModal
+              state={gameState}
+              onUpdateState={updateGameState}
+              onLaunchComebackElection={handleLaunchComebackElection}
               onClose={() => setActivePanel(null)}
             />
           )}

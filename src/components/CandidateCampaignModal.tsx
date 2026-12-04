@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  advanceElectionScheduleStage,
   ALL_MAHARASHTRA_REGIONS,
   assignPlayerTicket,
   autoAssignPlayerTickets,
@@ -200,7 +201,9 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
               [
                 { id: 'vidhan_sabha', label: 'Vidhan Sabha (288)' },
                 { id: 'lok_sabha', label: 'Lok Sabha (48)' },
-                { id: 'bmc', label: `BMC Wards (${state.constituencies.bmc.length})` },
+                { id: 'bmc', label: `BMC (${state.constituencies.bmc.length})` },
+                { id: 'municipal_corp', label: `Municipal Corp (${state.constituencies.municipal_corp.length})` },
+                { id: 'municipal_council', label: `Municipal Council (${state.constituencies.municipal_council.length})` },
               ] as { id: ElectionType; label: string }[]
             ).map((et) => (
               <button
@@ -241,6 +244,59 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
             })}
           </div>
         </div>
+
+        {/* Election Commission Schedule, MCC & Expenditure Cap Strip */}
+        {state.electionSchedule && (
+          <div className="px-4 sm:px-6 py-2 border-b border-slate-800 bg-slate-950 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums shrink-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300">
+              <span>
+                EC Stage:{' '}
+                <strong className="text-amber-400 uppercase">
+                  {state.electionSchedule.stage.replace(/_/g, ' ')}
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                MCC:{' '}
+                <strong className={state.electionSchedule.mccActive ? 'text-rose-400' : 'text-emerald-400'}>
+                  {state.electionSchedule.mccActive ? 'ACTIVE' : 'Pre-MCC'}
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                Expenditure Cap:{' '}
+                <strong
+                  className={
+                    state.electionSchedule.campaignExpenditureCr > state.electionSchedule.expenditureLimitCr
+                      ? 'text-rose-400'
+                      : 'text-emerald-400'
+                  }
+                >
+                  ₹{state.electionSchedule.campaignExpenditureCr} / ₹{state.electionSchedule.expenditureLimitCr} Cr
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                Scrutiny:{' '}
+                <strong className="text-slate-100">
+                  {state.electionSchedule.nominationsScrutinized ? 'Verified' : 'Pending'}
+                </strong>
+              </span>
+            </div>
+            <button
+              onClick={() =>
+                onUpdateState((prev) => {
+                  const res = advanceElectionScheduleStage(prev);
+                  setLastReaction(res.summary);
+                  return res.nextState;
+                })
+              }
+              className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 font-semibold cursor-pointer"
+            >
+              Advance EC Stage
+            </button>
+          </div>
+        )}
 
         {lastReaction && (
           <div className="px-6 py-2 bg-amber-500/10 border-b border-amber-500/30 text-xs text-amber-200 flex items-center justify-between shrink-0">
@@ -326,10 +382,13 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-white truncate">
-                            #{c.number} {c.name}
+                            #{c.number} {c.name}{' '}
+                            {c.reservedCategory && c.reservedCategory !== 'General' && (
+                              <span className="text-[10px] text-amber-400 font-semibold">({c.reservedCategory})</span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate">
-                            {c.district} · Issue: {c.keyIssue}
+                            {c.district} · {c.reservedCategory || 'General'} · Issue: {c.keyIssue}
                           </div>
                         </div>
                         <div className="text-right shrink-0">
@@ -359,7 +418,7 @@ export const CandidateCampaignModal: React.FC<CandidateCampaignModalProps> = ({
                     <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <div className="text-xs text-amber-400 font-semibold">
-                          #{activeSeat.number} · {activeSeat.district} ({activeSeat.region})
+                          #{activeSeat.number} · {activeSeat.district} ({activeSeat.region}) · {activeSeat.reservedCategory || 'General'} Seat
                         </div>
                         <h3 className="text-lg font-bold text-white">{activeSeat.name}</h3>
                         <div className="text-xs text-slate-400 tabular-nums">

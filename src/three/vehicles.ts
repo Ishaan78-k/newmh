@@ -1,17 +1,31 @@
 import * as THREE from 'three';
 import { createMumbaiPoliceLiveryTexture, createPoliceHoodTexture } from './textures';
 
+export interface VehicleDoorPivots {
+  fl: THREE.Group;
+  fr: THREE.Group;
+  rl: THREE.Group;
+  rr: THREE.Group;
+}
+
 export interface VehicleRig {
   group: THREE.Group;
   bodyPivot: THREE.Group;
   wheels: THREE.Group[]; // [FL, FR, RL, RR]
   frontSteerPivots: THREE.Group[]; // [FL, FR]
+  doorPivots: VehicleDoorPivots;
+  doorOpenAngle: number;
   redLightMat?: THREE.MeshStandardMaterial;
   blueLightMat?: THREE.MeshStandardMaterial;
   flagMat?: THREE.MeshStandardMaterial;
+  hazardStripMat?: THREE.MeshStandardMaterial;
   seatedVipOccupant?: THREE.Group;
   seatedPoliceOccupants: THREE.Group[];
   isPolice: boolean;
+  turretGroup?: THREE.Group;
+  waterJetGroup?: THREE.Group;
+  rearDoors?: { left: THREE.Group; right: THREE.Group };
+  rearDoorOpenAngle?: number;
 }
 
 export interface VehicleAssetPack {
@@ -286,14 +300,46 @@ export function createMumbaiPoliceThar(
   engineBlock.castShadow = true;
   bodyPivot.add(engineBlock);
 
-  // Left & Right Door / Quarter Panels (carrying Mumbai Police livery)
+  // Left & Right Articulated Front + Rear Doors & Quarter Panels (carrying Mumbai Police livery)
+  const makeDoor = (sx: number, hingeZ: number, depth: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(sx, 0.92, hingeZ);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.78, depth), bodyMat);
+    panel.position.set(0, 0, -depth / 2);
+    panel.castShadow = true;
+    panel.receiveShadow = true;
+    pivot.add(panel);
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.06, 0.14), chromeMat);
+    handle.position.set(0, 0.24, -depth + 0.16);
+    pivot.add(handle);
+    bodyPivot.add(pivot);
+    return pivot;
+  };
+
+  const doorPivots: VehicleDoorPivots = {
+    fl: makeDoor(-halfCabin, 0.42, 0.94),
+    fr: makeDoor(halfCabin, 0.42, 0.94),
+    rl: makeDoor(-halfCabin, -0.54, 0.88),
+    rr: makeDoor(halfCabin, -0.54, 0.88),
+  };
+
   [-halfCabin, halfCabin].forEach((sx) => {
-    const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.78, 2.52), bodyMat);
-    sideWall.position.set(sx, 0.92, -0.74);
-    sideWall.castShadow = true;
-    sideWall.receiveShadow = true;
-    bodyPivot.add(sideWall);
+    const rearQuarter = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.78, 0.58), bodyMat);
+    rearQuarter.position.set(sx, 0.92, -1.72);
+    rearQuarter.castShadow = true;
+    rearQuarter.receiveShadow = true;
+    bodyPivot.add(rearQuarter);
   });
+
+  const hazardStripMat = new THREE.MeshStandardMaterial({
+    color: '#F59E0B',
+    emissive: '#EF4444',
+    emissiveIntensity: 0,
+    roughness: 0.35,
+  });
+  const hazardBump = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.08, 0.08), hazardStripMat);
+  hazardBump.position.set(0, 0.74, 2.08);
+  bodyPivot.add(hazardBump);
 
   // Rear Tailgate Lower Panel
   const rearWall = new THREE.Mesh(new THREE.BoxGeometry(bodyWidth, 0.78, 0.14), bodyMat);
@@ -621,13 +667,34 @@ export function createMumbaiPoliceThar(
     bodyPivot,
     wheels,
     frontSteerPivots,
+    doorPivots,
+    doorOpenAngle: 0,
     redLightMat,
     blueLightMat,
     flagMat,
+    hazardStripMat,
     seatedVipOccupant,
     seatedPoliceOccupants,
     isPolice,
   };
+}
+
+export function setVehicleDoorsOpen(rig: VehicleRig, targetAngleRad: number, dt: number): void {
+  rig.doorOpenAngle = THREE.MathUtils.damp(rig.doorOpenAngle, targetAngleRad, 10, dt);
+  rig.doorPivots.fl.rotation.y = rig.doorOpenAngle;
+  rig.doorPivots.rl.rotation.y = rig.doorOpenAngle;
+  rig.doorPivots.fr.rotation.y = -rig.doorOpenAngle;
+  rig.doorPivots.rr.rotation.y = -rig.doorOpenAngle;
+}
+
+export function applyVehicleDamageState(rig: VehicleRig, vehicleHealth: number, elapsed: number): void {
+  if (!rig.hazardStripMat) return;
+  if (vehicleHealth < 70) {
+    const flash = Math.sin(elapsed * 9) > 0 ? (vehicleHealth < 35 ? 2.4 : 1.1) : 0.15;
+    rig.hazardStripMat.emissiveIntensity = flash;
+  } else {
+    rig.hazardStripMat.emissiveIntensity = 0;
+  }
 }
 
 export function animateVehicleRig(
@@ -663,3 +730,215 @@ export function animateVehicleRig(
     }
   }
 }
+
+export function createSpecialEmergencyVehicle(
+  pack: VehicleAssetPack,
+  variant: 'water_cannon' | 'ambulance'
+): VehicleRig {
+  const group = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  group.add(bodyPivot);
+
+  const isWater = variant === 'water_cannon';
+
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.1, 6.2),
+    new THREE.MeshBasicMaterial({ map: pack.shadowTex, transparent: true, depthWrite: false, opacity: 0.72 })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.03;
+  group.add(shadow);
+
+  const mainMat = new THREE.MeshPhysicalMaterial({
+    color: isWater ? '#1D4ED8' : '#F8FAFC',
+    roughness: 0.26,
+    metalness: isWater ? 0.28 : 0.08,
+    clearcoat: 0.85,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: isWater ? '#FACC15' : '#EA580C',
+    roughness: 0.45,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.82 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.2, metalness: 0.9 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: '#17191C', roughness: 0.9 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.25, metalness: 0.85 });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: '#0F172A',
+    roughness: 0.08,
+    transparent: true,
+    opacity: 0.65,
+  });
+
+  // Heavy Van/Truck Chassis
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(2.22, 0.26, 5.2), trimMat);
+  floor.position.set(0, 0.56, 0);
+  floor.castShadow = true;
+  bodyPivot.add(floor);
+
+  // Front Cab
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(2.14, 1.48, 1.65), mainMat);
+  cab.position.set(0, 1.4, 1.68);
+  cab.castShadow = true;
+  bodyPivot.add(cab);
+
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.68, 0.08), glassMat);
+  windshield.position.set(0, 1.66, 2.5);
+  windshield.rotation.x = -0.14;
+  bodyPivot.add(windshield);
+
+  // Rear Box / Water Tank or Medical Cabin
+  const rearBox = new THREE.Mesh(new THREE.BoxGeometry(2.24, 1.68, 3.25), mainMat);
+  rearBox.position.set(0, 1.52, -0.78);
+  rearBox.castShadow = true;
+  bodyPivot.add(rearBox);
+
+  // Side Stripes
+  [-1.13, 1.13].forEach((sx) => {
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.22, 4.9), accentMat);
+    stripe.position.set(sx, 1.12, 0.05);
+    bodyPivot.add(stripe);
+  });
+
+  // Flashing Red & Blue Emergency Light Bar on Roof
+  const redLightMat = new THREE.MeshStandardMaterial({
+    color: '#EF4444',
+    emissive: '#EF4444',
+    emissiveIntensity: 0.4,
+    roughness: 0.2,
+  });
+  const blueLightMat = new THREE.MeshStandardMaterial({
+    color: '#3B82F6',
+    emissive: '#3B82F6',
+    emissiveIntensity: 0.4,
+    roughness: 0.2,
+  });
+  const lightBase = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.08, 0.28), trimMat);
+  lightBase.position.set(0, 2.2, 1.65);
+  const redBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.22), redLightMat);
+  redBeacon.position.set(-0.34, 2.28, 1.65);
+  const blueBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.22), blueLightMat);
+  blueBeacon.position.set(0.34, 2.28, 1.65);
+  bodyPivot.add(lightBase, redBeacon, blueBeacon);
+
+  let turretGroup: THREE.Group | undefined;
+  let waterJetGroup: THREE.Group | undefined;
+  let rearDoors: { left: THREE.Group; right: THREE.Group } | undefined;
+
+  if (isWater) {
+    // Protective Front Mesh Bullbar
+    const bullBar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.72, 0.12), trimMat);
+    bullBar.position.set(0, 0.92, 2.62);
+    bodyPivot.add(bullBar);
+
+    // Roof Rotating Varun Water Cannon Turret
+    turretGroup = new THREE.Group();
+    turretGroup.position.set(0, 2.42, 0.45);
+    const turretBase = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.24, 14), trimMat);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 1.15, 12), chromeMat);
+    barrel.rotation.x = Math.PI / 2 - 0.12;
+    barrel.position.set(0, 0.22, 0.52);
+    turretGroup.add(turretBase, barrel);
+
+    // Dual Animated High-Pressure Water Jet Streams extending forward
+    waterJetGroup = new THREE.Group();
+    waterJetGroup.position.set(0, 0.3, 1.1);
+    const jetMat = new THREE.MeshBasicMaterial({
+      color: '#BAE6FD',
+      transparent: true,
+      opacity: 0.68,
+    });
+    const coreStream = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.38, 10.5, 12, 1, true), jetMat);
+    coreStream.rotation.x = Math.PI / 2 + 0.08;
+    coreStream.position.set(0, -0.35, 5.2);
+
+    const mistCone = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 1.15, 11.2, 12, 1, true),
+      new THREE.MeshBasicMaterial({ color: '#E0F2FE', transparent: true, opacity: 0.32 })
+    );
+    mistCone.rotation.x = Math.PI / 2 + 0.1;
+    mistCone.position.set(0, -0.45, 5.6);
+
+    waterJetGroup.add(coreStream, mistCone);
+    waterJetGroup.visible = false;
+    turretGroup.add(waterJetGroup);
+    bodyPivot.add(turretGroup);
+  } else {
+    // 108 Ambulance Red Cross Emblems on sides & rear
+    const crossMat = new THREE.MeshBasicMaterial({ color: '#DC2626' });
+    [-1.14, 1.14].forEach((sx) => {
+      const cV = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.62, 0.18), crossMat);
+      const cH = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.18, 0.62), crossMat);
+      cV.position.set(sx, 1.65, -0.65);
+      cH.position.set(sx, 1.65, -0.65);
+      bodyPivot.add(cV, cH);
+    });
+
+    // Hinged Rear Double Doors for Paramedics & Stretcher Loading
+    const leftRear = new THREE.Group();
+    leftRear.position.set(-1.08, 1.48, -2.42);
+    const leftDoorMesh = new THREE.Mesh(new THREE.BoxGeometry(1.06, 1.56, 0.09), mainMat);
+    leftDoorMesh.position.set(0.53, 0, 0);
+    leftRear.add(leftDoorMesh);
+
+    const rightRear = new THREE.Group();
+    rightRear.position.set(1.08, 1.48, -2.42);
+    const rightDoorMesh = new THREE.Mesh(new THREE.BoxGeometry(1.06, 1.56, 0.09), mainMat);
+    rightDoorMesh.position.set(-0.53, 0, 0);
+    rightRear.add(rightDoorMesh);
+
+    bodyPivot.add(leftRear, rightRear);
+    rearDoors = { left: leftRear, right: rightRear };
+  }
+
+  // Wheels + Dummy Door Pivots (compatible with VehicleRig)
+  const wheels: THREE.Group[] = [];
+  const frontSteerPivots: THREE.Group[] = [];
+  const wheelCoords: [number, number, boolean][] = [
+    [-1.06, 1.65, true],
+    [1.06, 1.65, true],
+    [-1.06, -1.45, false],
+    [1.06, -1.45, false],
+  ];
+  wheelCoords.forEach(([wx, wz, isFront]) => {
+    const steerPivot = new THREE.Group();
+    steerPivot.position.set(wx, 0.42, wz);
+    const w = createWheel(tireMat, rimMat, chromeMat);
+    steerPivot.add(w);
+    group.add(steerPivot);
+    wheels.push(w);
+    if (isFront) frontSteerPivots.push(steerPivot);
+  });
+
+  const dummyDoors: VehicleDoorPivots = {
+    fl: new THREE.Group(),
+    fr: new THREE.Group(),
+    rl: new THREE.Group(),
+    rr: new THREE.Group(),
+  };
+
+  return {
+    group,
+    bodyPivot,
+    wheels,
+    frontSteerPivots,
+    doorPivots: dummyDoors,
+    doorOpenAngle: 0,
+    redLightMat,
+    blueLightMat,
+    seatedPoliceOccupants: [],
+    isPolice: true,
+    turretGroup,
+    waterJetGroup,
+    rearDoors,
+    rearDoorOpenAngle: 0,
+  };
+}
+
+export function setSpecialRearDoorsOpen(rig: VehicleRig, targetAngleRad: number, dt: number): void {
+  if (!rig.rearDoors) return;
+  rig.rearDoorOpenAngle = THREE.MathUtils.damp(rig.rearDoorOpenAngle ?? 0, targetAngleRad, 8, dt);
+  rig.rearDoors.left.rotation.y = -rig.rearDoorOpenAngle;
+  rig.rearDoors.right.rotation.y = rig.rearDoorOpenAngle;
+}
+
