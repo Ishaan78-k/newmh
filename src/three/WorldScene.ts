@@ -269,6 +269,7 @@ export class MumbaiWorldEngine {
   private securityTelemetry: SecurityTelemetryState | null = null;
   private activeProtest: ActiveProtestState | null = null;
   private protestCenter = new THREE.Vector3(-17, 0, -4.8);
+  private protestChasingPlayer = false;
   private protestOrderTimer = 0;
   private militaryDeployTimer = 0;
   private policeDoorExitTimer = 0;
@@ -1592,26 +1593,30 @@ export class MumbaiWorldEngine {
       }
       this.protestOrderTimer = 0;
       this.protestDispersedNotified = false;
+      this.protestChasingPlayer = false;
       this.criminalProtestTimer = 0;
       this.criminalEscalatedNotified = false;
       return;
     }
 
     const surroundCar = Boolean(protest.surroundCar);
+    const isNewOrRelocatedProtest =
+      !wasActive ||
+      prevLoc !== protest.location ||
+      prevSurround !== surroundCar ||
+      Boolean(prev?.againstPlayer) !== Boolean(protest.againstPlayer);
+
     if (surroundCar) {
       this.protestCenter.copy(this.vipPos);
-    } else {
+      this.protestChasingPlayer = true;
+    } else if (isNewOrRelocatedProtest) {
       this.protestCenter.copy(PROTEST_ANCHORS[protest.location] || PROTEST_ANCHORS.vidhan_bhavan);
+      this.protestChasingPlayer = false;
     }
 
     const visibleCrowdLimit = Math.min(this.protesters.length, protest.crowdCount || (surroundCar ? 100 : 16));
 
-    if (
-      !wasActive ||
-      prevLoc !== protest.location ||
-      prevSurround !== surroundCar ||
-      Boolean(prev?.againstPlayer) !== Boolean(protest.againstPlayer)
-    ) {
+    if (isNewOrRelocatedProtest) {
       this.protestOrderTimer = 0;
       this.protestDispersedNotified = false;
       this.criminalProtestTimer = 0;
@@ -3105,7 +3110,7 @@ export class MumbaiWorldEngine {
       const showPerim = Boolean(protest?.active && (protest.militaryCalled || protest.policeCalled || protest.surroundCar));
       this.perimeterSquareGroup.visible = showPerim;
       if (showPerim) {
-        const centerAnchor = protest?.surroundCar ? this.vipPos : this.protestCenter;
+        const centerAnchor = this.protestCenter;
         const perimM = this.securityTelemetry?.securityPerimeterM ?? 100;
         const halfWorld = Math.max(4.8, Math.min(18, perimM * 0.18));
         this.perimeterSquareGroup.position.set(centerAnchor.x, 0, centerAnchor.z);
@@ -3141,8 +3146,26 @@ export class MumbaiWorldEngine {
     }
 
     const surroundCar = Boolean(protest.surroundCar);
+    const order = protest.currentOrder;
+    const playerAnchor = this.inVehicle ? this.vipPos : this.playerPos;
+
     if (surroundCar) {
+      this.protestChasingPlayer = true;
       this.protestCenter.copy(this.vipPos);
+    } else if (this.currentZone === 'mumbai_city' && order !== 'dialogue' && order !== 'lathi_charge') {
+      const distToPlayer = playerAnchor.distanceTo(this.protestCenter);
+      if (distToPlayer < 36) {
+        this.protestChasingPlayer = true;
+      }
+      if (this.protestChasingPlayer && distToPlayer > 1.2) {
+        _deltaVec.subVectors(playerAnchor, this.protestCenter);
+        _deltaVec.y = 0;
+        const stepLen = Math.min(distToPlayer - 0.8, (this.inVehicle ? 13.0 : 8.5) * dt);
+        if (stepLen > 0) {
+          _deltaVec.normalize().multiplyScalar(stepLen);
+          this.protestCenter.add(_deltaVec);
+        }
+      }
     }
 
     this.policeDoorExitTimer += dt;
@@ -3150,7 +3173,6 @@ export class MumbaiWorldEngine {
       this.militaryDeployTimer += dt;
     }
 
-    const order = protest.currentOrder;
     if (order === 'lathi_charge' || order === 'dialogue' || order === 'military_protection') {
       this.protestOrderTimer += dt;
     }
@@ -3177,14 +3199,9 @@ export class MumbaiWorldEngine {
     const perimM = this.securityTelemetry?.securityPerimeterM ?? 100;
     const sqHalf = Math.max(4.8, Math.min(18, perimM * 0.18));
     const pressure = this.securityTelemetry?.crowdPressure ?? 60;
-    const playerAnchor = this.inVehicle ? this.vipPos : this.playerPos;
     const playerNearProtest =
-      this.currentZone === 'mumbai_city' && playerAnchor.distanceTo(this.protestCenter) < 36;
-    const attackAnchor = surroundCar
-      ? this.vipPos
-      : playerNearProtest
-      ? playerAnchor
-      : this.protestCenter;
+      this.currentZone === 'mumbai_city' && (this.protestChasingPlayer || playerAnchor.distanceTo(this.protestCenter) < 36);
+    const attackAnchor = this.protestCenter;
     const isMilitaryOrder = Boolean(protest.militaryCalled || order === 'military_protection');
 
     // 1. Update Riot / Car-Protection Police Squad (actively intercepts & pushes back attacking protesters!)
@@ -3195,9 +3212,9 @@ export class MumbaiWorldEngine {
         : surroundCar
         ? 3.55
         : playerNearProtest
-        ? 3.25
+        ? 3.35
         : 4.1;
-      const cordonCenter = isMilitaryOrder ? this.protestCenter : attackAnchor;
+      const cordonCenter = this.protestCenter;
 
       for (let rIdx = 0; rIdx < this.riotPolice.length; rIdx++) {
         const r = this.riotPolice[rIdx];
@@ -3301,7 +3318,7 @@ export class MumbaiWorldEngine {
           _deltaVec.subVectors(_targetPos, r.position);
           const dist = _deltaVec.length();
           if (dist > 0.24) {
-            const spd = dist > 3 ? 6.8 : Math.min(5.2, dist * 3.8);
+            const spd = dist > 3 ? Math.min(12.5, dist * 3.2) : Math.min(5.8, dist * 3.8);
             _deltaVec.normalize();
             r.position.x += _deltaVec.x * spd * dt;
             r.position.z += _deltaVec.z * spd * dt;
@@ -3336,11 +3353,30 @@ export class MumbaiWorldEngine {
     if (isMilitaryOrder) {
       const convoyT = smoothstep01(Math.min(1, this.militaryDeployTimer / 1.6));
       const milDoorsTarget = convoyT >= 0.92 ? 1.15 : 0;
-      for (const mv of this.militaryVehicles) {
+      for (let mvIdx = 0; mvIdx < this.militaryVehicles.length; mvIdx++) {
+        const mv = this.militaryVehicles[mvIdx];
         if (!mv.rig.group.visible) mv.rig.group.visible = true;
-        mv.position.lerpVectors(mv.startPos, mv.targetPos, convoyT);
+        if (convoyT < 0.99) {
+          mv.position.lerpVectors(mv.startPos, mv.targetPos, convoyT);
+          mv.rig.group.rotation.y = mv.yaw;
+        } else if (this.protestChasingPlayer) {
+          const sideSign = mvIdx % 2 === 0 ? -1 : 1;
+          _targetPos.set(
+            this.protestCenter.x + sideSign * (sqHalf + 3.2),
+            0,
+            this.protestCenter.z + (mvIdx === 0 ? -3.0 : 3.0)
+          );
+          _deltaVec.subVectors(_targetPos, mv.position);
+          const mvDist = _deltaVec.length();
+          if (mvDist > 6.5) {
+            _deltaVec.normalize();
+            const mvChaseSpd = Math.min(11.5, mvDist * 2.2);
+            mv.position.x += _deltaVec.x * mvChaseSpd * dt;
+            mv.position.z += _deltaVec.z * mvChaseSpd * dt;
+            mv.rig.group.rotation.y = Math.atan2(_deltaVec.x, _deltaVec.z);
+          }
+        }
         mv.rig.group.position.copy(mv.position);
-        mv.rig.group.rotation.y = mv.yaw;
         const mvSpd = convoyT < 0.96 ? 8.5 * (1 - convoyT * 0.5) : 0;
         animateVehicleRig(mv.rig, mvSpd, 0, dt, elapsed, true);
         setVehicleDoorsOpen(mv.rig, milDoorsTarget, dt);
@@ -3374,12 +3410,12 @@ export class MumbaiWorldEngine {
           const dist = _deltaVec.length();
           let soldierMode: HumanActionMode = 'guard';
           if (dist > 0.25) {
-            const spd = Math.min(6.4, Math.max(2.6, dist * 2.2));
+            const spd = Math.min(12.5, Math.max(2.8, dist * 2.6));
             _deltaVec.normalize();
             ms.position.x += _deltaVec.x * spd * dt;
             ms.position.z += _deltaVec.z * spd * dt;
             ms.yaw = Math.atan2(_deltaVec.x, _deltaVec.z);
-            ms.speedNorm = spd / 4.8;
+            ms.speedNorm = Math.min(1.5, spd / 4.8);
             soldierMode = 'default';
           } else {
             ms.yaw = Math.atan2(sx, sz);
@@ -3479,11 +3515,11 @@ export class MumbaiWorldEngine {
         _deltaVec.subVectors(_targetPos, p.position);
         const moveDist = _deltaVec.length();
         if (moveDist > 0.32) {
-          const moveSpd = Math.min(4.8, Math.max(1.8, moveDist * 2.4));
+          const moveSpd = Math.min(12.5, Math.max(2.4, moveDist * 2.6));
           _deltaVec.normalize();
           p.position.x += _deltaVec.x * moveSpd * dt;
           p.position.z += _deltaVec.z * moveSpd * dt;
-          p.speedNorm = moveSpd / 4.2;
+          p.speedNorm = Math.min(1.6, moveSpd / 4.2);
           action = 'default';
         } else {
           p.speedNorm = 0;
@@ -3535,11 +3571,13 @@ export class MumbaiWorldEngine {
         _deltaVec.subVectors(_targetPos, p.position);
         const distToTarget = _deltaVec.length();
         if (distToTarget > 0.35) {
-          const chargeSpd = isAttacker ? Math.min(5.4, Math.max(2.6, distToTarget * 2.4)) : 3.1;
+          const chargeSpd = isAttacker
+            ? Math.min(12.5, Math.max(3.2, distToTarget * 2.8))
+            : Math.min(11.0, Math.max(3.0, distToTarget * 2.4));
           _deltaVec.normalize();
           p.position.x += _deltaVec.x * chargeSpd * dt;
           p.position.z += _deltaVec.z * chargeSpd * dt;
-          p.speedNorm = chargeSpd / 4.2;
+          p.speedNorm = Math.min(1.6, chargeSpd / 4.2);
           action = 'default';
         } else {
           p.speedNorm = 0;
@@ -3579,7 +3617,20 @@ export class MumbaiWorldEngine {
     if (protest.policeCalled && protest.responseLevel === 'medium' && !protest.againstPlayer) {
       this.waterCannonProgress = Math.min(1, this.waterCannonProgress + dt / 1.8);
       const t = smoothstep01(this.waterCannonProgress);
-      this.waterCannonPos.lerpVectors(this.waterCannonStart, this.waterCannonTarget, t);
+      if (this.waterCannonProgress < 0.99) {
+        this.waterCannonPos.lerpVectors(this.waterCannonStart, this.waterCannonTarget, t);
+      } else if (this.protestChasingPlayer) {
+        const flankSign = surroundCar ? 1 : -1;
+        _targetPos.set(this.protestCenter.x + flankSign * 9.5, 0, this.protestCenter.z + 2.2);
+        _deltaVec.subVectors(_targetPos, this.waterCannonPos);
+        const wcDist = _deltaVec.length();
+        if (wcDist > 4.5) {
+          _deltaVec.normalize();
+          const wcSpd = Math.min(11.5, wcDist * 2.2);
+          this.waterCannonPos.x += _deltaVec.x * wcSpd * dt;
+          this.waterCannonPos.z += _deltaVec.z * wcSpd * dt;
+        }
+      }
       this.waterCannonYaw = Math.atan2(
         this.protestCenter.x - this.waterCannonPos.x,
         this.protestCenter.z - this.waterCannonPos.z
