@@ -278,6 +278,17 @@ export function resolveEmergencyPartyMeeting(
     isFictionalDisclaimer: true,
   });
 
+  if (
+    choice !== 'reject_demands' &&
+    next.protest?.active &&
+    next.protest.location === 'party_hq' &&
+    !next.protest.againstPlayer
+  ) {
+    next.protest.currentOrder = 'dialogue';
+    next.protest.dispersalProgressSec = 0;
+    next.protest.lastTacticalAction = 'Party summit calmed dissidents — HQ protest dispersing!';
+  }
+
   return { nextState: next, summary, defectionsCount, noConfidenceTriggered };
 }
 

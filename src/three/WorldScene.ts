@@ -1579,6 +1579,14 @@ export class MumbaiWorldEngine {
       for (const r of this.riotPolice) r.rig.group.visible = false;
       for (const mv of this.militaryVehicles) mv.rig.group.visible = false;
       for (const ms of this.militarySoldiers) ms.rig.group.visible = false;
+      for (const j of this.journalists) j.rig.group.visible = false;
+      for (const b of this.policeBarricades) b.group.visible = false;
+      if (this.waterCannonRig) {
+        this.waterCannonRig.group.visible = false;
+        if (this.waterCannonRig.waterJetGroup) this.waterCannonRig.waterJetGroup.visible = false;
+      }
+      if (this.perimeterSquareGroup) this.perimeterSquareGroup.visible = false;
+      this.prevResponseLevel = 'low';
       if (this.inVehicle && this.vehiclePhase === 'driving') {
         this.vipVehicle.seatedPoliceOccupants.forEach((occ) => (occ.visible = true));
       }
@@ -3117,13 +3125,18 @@ export class MumbaiWorldEngine {
       }
     }
 
-    if (!protest || !protest.active) {
+    if (!protest || !protest.active || this.protestDispersedNotified) {
+      for (const p of this.protesters) p.rig.group.visible = false;
+      for (const r of this.riotPolice) r.rig.group.visible = false;
+      for (const mv of this.militaryVehicles) mv.rig.group.visible = false;
+      for (const ms of this.militarySoldiers) ms.rig.group.visible = false;
       for (const j of this.journalists) j.rig.group.visible = false;
       for (const b of this.policeBarricades) b.group.visible = false;
       if (this.waterCannonRig) {
         this.waterCannonRig.group.visible = false;
         if (this.waterCannonRig.waterJetGroup) this.waterCannonRig.waterJetGroup.visible = false;
       }
+      if (this.perimeterSquareGroup) this.perimeterSquareGroup.visible = false;
       return;
     }
 
@@ -3627,7 +3640,7 @@ export class MumbaiWorldEngine {
       }
     }
 
-    // Complete dispersal cleanly (note: dynamic crowdPressure simulation also manages active protests)
+    // Complete dispersal cleanly and hide crowd meshes immediately
     if (
       !protest.againstPlayer &&
       !this.protestDispersedNotified &&
@@ -3635,6 +3648,17 @@ export class MumbaiWorldEngine {
         (order === 'dialogue' && this.protestOrderTimer >= 3.4))
     ) {
       this.protestDispersedNotified = true;
+      for (const p of this.protesters) p.rig.group.visible = false;
+      for (const r of this.riotPolice) r.rig.group.visible = false;
+      for (const mv of this.militaryVehicles) mv.rig.group.visible = false;
+      for (const ms of this.militarySoldiers) ms.rig.group.visible = false;
+      for (const j of this.journalists) j.rig.group.visible = false;
+      for (const b of this.policeBarricades) b.group.visible = false;
+      if (this.waterCannonRig) {
+        this.waterCannonRig.group.visible = false;
+        if (this.waterCannonRig.waterJetGroup) this.waterCannonRig.waterJetGroup.visible = false;
+      }
+      if (this.perimeterSquareGroup) this.perimeterSquareGroup.visible = false;
       this.callbacks.onProtestDispersed?.();
     }
   }

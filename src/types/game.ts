@@ -465,6 +465,7 @@ export interface ActiveProtestState {
   barricadesBreached?: boolean;
   journalistsCount?: number;
   lastTacticalAction?: string;
+  dispersalProgressSec?: number;
 }
 
 export interface SecurityTelemetryState {

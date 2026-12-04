@@ -1901,6 +1901,18 @@ export function resolveAssemblyEvent(state: GameState, eventId: string, optionId
     isFictionalDisclaimer: true,
   });
 
+  // Positive governance decision calms any active Vidhan Bhavan protest
+  if (
+    opt.trustDelta > 0 &&
+    next.protest?.active &&
+    next.protest.location === 'vidhan_bhavan' &&
+    !next.protest.againstPlayer
+  ) {
+    next.protest.currentOrder = 'dialogue';
+    next.protest.dispersalProgressSec = 0;
+    next.protest.lastTacticalAction = `Vidhan Bhavan action "${evt.title}" resolved public demands — protesters dispersing!`;
+  }
+
   // Unpopular governance decision brings protesters right outside Vidhan Bhavan + Candidate Grievance + Social Outcry!
   if (opt.trustDelta < 0) {
     next.protest = {
@@ -2174,6 +2186,18 @@ export function resolvePartyEvent(state: GameState, eventId: string, choiceIdx: 
     summary: `${choice.outcome} (Fictional Simulation)`,
     isFictionalDisclaimer: true,
   });
+
+  // Positive HQ ruling calms cadre agitation outside Party HQ
+  if (
+    (choice.trustDelta > 0 || choice.loyaltyDelta > 0) &&
+    next.protest?.active &&
+    next.protest.location === 'party_hq' &&
+    !next.protest.againstPlayer
+  ) {
+    next.protest.currentOrder = 'dialogue';
+    next.protest.dispersalProgressSec = 0;
+    next.protest.lastTacticalAction = `HQ decision "${evt.title}" satisfied workers — protesters dispersing!`;
+  }
 
   // Harsh internal action sparks demonstration outside Party HQ + Candidate Message
   if (choice.trustDelta < 0 || choice.loyaltyDelta < 0) {
@@ -2573,9 +2597,14 @@ export function issuePoliceOrder(
 }
 
 export function clearResolvedProtest(state: GameState): GameState {
-  if (!state.protest) return state;
+  if (!state.protest && !state.security?.militaryActive) return state;
   const next = structuredClone(state);
   next.protest = null;
+  if (next.security) {
+    next.security.militaryActive = false;
+    next.security.militarySoldiersDeployed = 0;
+    next.security.residenceBreached = false;
+  }
   return next;
 }
 

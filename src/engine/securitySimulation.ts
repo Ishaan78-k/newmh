@@ -229,6 +229,41 @@ export function stepSecurityAndCrowdPressure(state: GameState, dtSeconds = 1.5):
   const netDelta = (controlPower - crowdStrain) * (dtSeconds * 1.15);
   sec.crowdPressure = Math.max(0, Math.min(100, Number((sec.crowdPressure + netDelta).toFixed(1))));
 
+  // If Police / Water Cannon / Military restored full 100/100 Crowd Pressure, transition to calm dispersal
+  if (!protest.againstPlayer && sec.crowdPressure >= 100 && protest.durationSec >= 4.5) {
+    if (protest.currentOrder !== 'dialogue' && protest.currentOrder !== 'lathi_charge') {
+      protest.currentOrder = 'dialogue';
+      protest.dispersalProgressSec = 0;
+      protest.lastTacticalAction =
+        'Crowd Pressure reached 100/100 — Security forces restored order; protesters dispersing peacefully!';
+      if (!next.publicOrderHistory) next.publicOrderHistory = [];
+      next.publicOrderHistory.unshift({
+        id: `poh_ctrl_${Date.now()}`,
+        day: next.day,
+        title: protest.title,
+        decision: protest.militaryCalled ? 'military_protection' : 'cordon',
+        nextElectionImpact: 0.5,
+        trustDelta: 1.0,
+        summary: `Security perimeter stabilized Crowd Pressure at 100/100 and dispersed demonstrators peacefully.`,
+      });
+    }
+  }
+
+  // Fallback dispersal completion so solved protests ALWAYS clear protesters even while paused or indoors
+  if (
+    !protest.againstPlayer &&
+    (protest.currentOrder === 'dialogue' || protest.currentOrder === 'lathi_charge')
+  ) {
+    protest.dispersalProgressSec = (protest.dispersalProgressSec || 0) + dtSeconds;
+    if (protest.dispersalProgressSec >= 5.5) {
+      next.protest = null;
+      sec.militaryActive = false;
+      sec.militarySoldiersDeployed = 0;
+      sec.residenceBreached = false;
+      return next;
+    }
+  }
+
   // Police strength wears down slightly during aggressive standoffs
   if (protest.policeCalled && protest.aggressionLevel > 50) {
     sec.policeStrength = Math.max(12, Number((sec.policeStrength - 0.55).toFixed(1)));
@@ -534,8 +569,10 @@ export function executeConvoyTacticalOption(
             'Exit Blocked: Crowd Pressure is too critical (<22) without Military/Police corridor. Deploy Military or reinforce police first!',
         };
       }
-      protest.surroundCar = false;
-      protest.active = false;
+      next.protest = null;
+      sec.militaryActive = false;
+      sec.militarySoldiersDeployed = 0;
+      sec.residenceBreached = false;
       sec.evacuationRequested = true;
       sec.crowdPressure = Math.min(100, sec.crowdPressure + 25);
       next.publicOrderHistory.unshift({
@@ -644,7 +681,9 @@ export function performResidenceOrHqSecurityAction(
       sec.safeRoomActive = false;
       sec.residenceBreached = false;
       if (next.protest?.active && (next.protest.location === 'residence' || next.protest.location === 'party_hq')) {
-        next.protest.active = false;
+        next.protest = null;
+        sec.militaryActive = false;
+        sec.militarySoldiersDeployed = 0;
       }
       sec.crowdPressure = 90;
       next.worldZone = 'mumbai_city';

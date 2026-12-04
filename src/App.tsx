@@ -742,41 +742,36 @@ function AppContent() {
 
   const handlePoliceResponseLevel = useCallback(
     (level: PoliceResponseLevel) => {
+      const cur = gameStateRef.current;
+      if (!cur) return;
       if (level === 'medium' || level === 'high') {
         soundEngine.playSirenBurst();
       } else {
         soundEngine.playWhistle();
       }
-      let summaryMsg = '';
-      updateGameState((prev) => {
-        const res = setPoliceResponseLevel(prev, level);
-        summaryMsg = res.summary;
-        return { ...res.nextState, worldZone: 'mumbai_city' };
-      });
-      if (summaryMsg) showToast(summaryMsg);
+      const check = setPoliceResponseLevel(cur, level);
+      updateGameState(
+        (prev) => ({ ...setPoliceResponseLevel(prev, level).nextState, worldZone: 'mumbai_city' }),
+        check.summary
+      );
     },
-    [updateGameState, showToast]
+    [updateGameState]
   );
 
   const handleConvoyOption = useCallback(
     (option: ConvoyTacticalOptionId) => {
+      const cur = gameStateRef.current;
+      if (!cur) return;
       soundEngine.playWhistle();
-      let summaryMsg = '';
-      let authorized = false;
-      updateGameState((prev) => {
-        const res = executeConvoyTacticalOption(prev, option);
-        summaryMsg = res.summary;
-        authorized = res.authorized;
-        return res.nextState;
-      });
-      if (option === 'alternative_exit' && authorized) {
+      const check = executeConvoyTacticalOption(cur, option);
+      updateGameState((prev) => executeConvoyTacticalOption(prev, option).nextState, check.summary);
+      if (option === 'alternative_exit' && check.authorized) {
         worldRef.current?.escapeAlternativeRoute();
-      } else if (option === 'military_assistance' && authorized) {
+      } else if (option === 'military_assistance' && check.authorized) {
         worldRef.current?.focusOnCarProtest();
       }
-      if (summaryMsg) showToast(summaryMsg);
     },
-    [updateGameState, showToast]
+    [updateGameState]
   );
 
   const handleRecoverSecurityCollapse = useCallback(() => {
