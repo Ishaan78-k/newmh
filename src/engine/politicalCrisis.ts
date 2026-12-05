@@ -244,6 +244,35 @@ export function resolveEmergencyPartyMeeting(
         pol.satisfaction = 76;
         pol.loyalty = 82;
         defectionsCount += 1;
+        if (next.houseWinners) {
+          for (const list of Object.values(next.houseWinners)) {
+            if (!Array.isArray(list)) continue;
+            for (const rec of list) {
+              if (rec.politicianId === pol.id) {
+                rec.currentPartyId = targetParty.id;
+                rec.switchedOrSplitAtDay = next.day;
+                rec.statusNote = `Defected to ${targetParty.shortName}`;
+              }
+            }
+          }
+        }
+        if (next.liveElection?.completed) {
+          for (const cState of Object.values(next.liveElection.constituencies)) {
+            if (cState.candidates[0]?.candidateId === pol.id && cState.declaredWinnerPartyId !== targetParty.id) {
+              const oldPid = cState.declaredWinnerPartyId;
+              if (oldPid && next.liveElection.seatTally[oldPid]) {
+                next.liveElection.seatTally[oldPid].won = Math.max(0, next.liveElection.seatTally[oldPid].won - 1);
+              }
+              if (!next.liveElection.seatTally[targetParty.id]) {
+                next.liveElection.seatTally[targetParty.id] = { leading: 0, won: 0 };
+              }
+              next.liveElection.seatTally[targetParty.id].won += 1;
+              cState.candidates[0].partyId = targetParty.id;
+              cState.declaredWinnerPartyId = targetParty.id;
+              cState.leadingPartyId = targetParty.id;
+            }
+          }
+        }
       } else {
         pol.status = 'resigned';
         defectionsCount += 1;

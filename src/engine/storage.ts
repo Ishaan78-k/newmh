@@ -6,7 +6,7 @@ import {
 } from './politicalCrisis';
 import { createDefaultSecurityTelemetry } from './securitySimulation';
 import { createDefaultElectionSchedule, createDefaultInfrastructureProjects } from './simulation';
-import { GameState, SaveSlotMetadata } from '../types/game';
+import { ElectionType, GameState, HouseWinnerRecord, SaveSlotMetadata } from '../types/game';
 
 const DB_NAME = 'maharashtra_rajniti_3d_db';
 const DB_VERSION = 1;
@@ -153,9 +153,54 @@ function hydrateGameState(raw: GameState): GameState {
         ? raw.infrastructureProjects
         : createDefaultInfrastructureProjects(),
     poachedWinners: Array.isArray(raw.poachedWinners) ? raw.poachedWinners : [],
+    houseWinners: raw.houseWinners ? { ...raw.houseWinners } : {},
+    alliances: Array.isArray(raw.alliances)
+      ? raw.alliances.map((a) => ({
+          ...a,
+          cohesion: a.cohesion ?? a.stability ?? 82,
+          breachesCount: a.breachesCount ?? 0,
+          antiPoachingPact: a.antiPoachingPact ?? true,
+          seatDisciplineStrict: a.seatDisciplineStrict ?? true,
+          jointManifestoLocked: a.jointManifestoLocked ?? true,
+          promisedPostHonored: a.promisedPostHonored ?? true,
+        }))
+      : [],
     loans: Array.isArray(raw.loans) ? raw.loans : [],
     internalVoteHistory: Array.isArray(raw.internalVoteHistory) ? raw.internalVoteHistory : [],
   };
+  if (
+    hydrated.liveElection?.completed &&
+    (!hydrated.houseWinners?.[hydrated.liveElection.electionType] ||
+      hydrated.houseWinners[hydrated.liveElection.electionType]!.length === 0)
+  ) {
+    const et = hydrated.liveElection.electionType;
+    const role: 'MLA' | 'MP' | 'Corporator' = et === 'lok_sabha' ? 'MP' : et === 'vidhan_sabha' ? 'MLA' : 'Corporator';
+    const recs: HouseWinnerRecord[] = Object.values(hydrated.liveElection.constituencies)
+      .map((c) => {
+        const w = c.candidates[0];
+        if (!w || !c.declaredWinnerPartyId) return null;
+        return {
+          constituencyId: c.constituencyId,
+          constituencyName: c.name,
+          district: c.district,
+          region: c.region,
+          electionType: et,
+          houseRole: role,
+          politicianId: w.candidateId,
+          politicianName: w.candidateName,
+          originalPartyId: c.declaredWinnerPartyId,
+          currentPartyId: c.declaredWinnerPartyId,
+          votes: w.cumulativeVotes,
+          votePct: w.votePct,
+          margin: c.margin,
+          electedDay: hydrated.day,
+          electedYear: hydrated.cycleYear,
+        } as HouseWinnerRecord;
+      })
+      .filter((x): x is HouseWinnerRecord => x !== null);
+    if (!hydrated.houseWinners) hydrated.houseWinners = {};
+    hydrated.houseWinners[et] = recs;
+  }
   if (hydrated.corruptionCases.length === 0) {
     hydrated.corruptionCases = createInitialCorruptionCases(hydrated);
   }

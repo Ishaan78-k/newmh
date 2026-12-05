@@ -79,7 +79,7 @@ interface GameHUDProps {
   onTouchMove: (x: number, y: number, sprint?: boolean) => void;
   onEnterBungalow: () => void;
   onOpenPanel: (panel: ActivePanelId, commsTab?: 'messages' | 'social') => void;
-  onOpenGovMode: (mode: 'state' | 'bmc' | 'voting' | 'infra' | 'poach' | 'loans') => void;
+  onOpenGovMode: (mode: 'state' | 'bmc' | 'voting' | 'infra' | 'poach' | 'winners' | 'loans') => void;
   onToggleMute: () => void;
   onQuickSave: () => void;
   onToggleWorldZone: () => void;
@@ -1202,7 +1202,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {(state.infrastructureProjects || []).length || 6})
             </button>
 
-            {state.liveElection?.completed && (
+            <button
+              onClick={() => onOpenGovMode('winners')}
+              className="px-3 py-2 rounded-lg text-xs font-medium text-indigo-300 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              title="View all sitting MLAs, MPs & Corporators until the next election (including split/switched parties)"
+            >
+              <Users className="w-3.5 h-3.5 text-indigo-400" />
+              MLA/MP Winners
+            </button>
+
+            {(state.liveElection?.completed ||
+              Object.values(state.houseWinners || {}).some((arr) => (arr?.length || 0) > 0)) && (
               <button
                 onClick={() => onOpenGovMode('poach')}
                 className="px-3 py-2 rounded-lg text-xs font-semibold text-sky-300 bg-sky-950/60 border border-sky-500/40 hover:bg-sky-900/70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"

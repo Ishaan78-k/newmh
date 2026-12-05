@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   Hash,
   Heart,
@@ -8,18 +9,20 @@ import {
   MessageCircle,
   Repeat2,
   Send,
+  Sparkles,
   TrendingUp,
   UserMinus,
   X,
 } from 'lucide-react';
 import {
+  appointLeaderToPartyPost,
   publishPlayerSocialPost,
   repostSocialPost,
   resolveCandidateGrievance,
   toggleLikeSocialPost,
 } from '../engine/simulation';
 import { soundEngine } from '../engine/audio';
-import { GameState } from '../types/game';
+import { GameState, PartyPosition } from '../types/game';
 import { PartySymbolIcon, PoliticianPortrait } from './PartyVisuals';
 
 interface SocialAndMessagesModalProps {
@@ -77,6 +80,12 @@ export const SocialAndMessagesModal: React.FC<SocialAndMessagesModalProps> = ({
     } else {
       soundEngine.playWhistle();
     }
+    onUpdateState(() => res.nextState, res.summary);
+  };
+
+  const handleAppointBigPostFromMsg = (politicianId: string, post: PartyPosition) => {
+    soundEngine.playStamp();
+    const res = appointLeaderToPartyPost(state, politicianId, post);
     onUpdateState(() => res.nextState, res.summary);
   };
 
@@ -223,9 +232,15 @@ export const SocialAndMessagesModal: React.FC<SocialAndMessagesModalProps> = ({
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-bold text-white truncate">{m.senderName}</span>
                             {m.status === 'unread' ? (
-                              <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold shrink-0">
-                                NEW
-                              </span>
+                              m.messageType === 'appreciation' ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold shrink-0">
+                                  HAPPY
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold shrink-0">
+                                  NEW
+                                </span>
+                              )
                             ) : m.status === 'resolved_stayed' ? (
                               <span className="px-2 py-0.5 rounded bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-[10px] font-semibold shrink-0">
                                 Agreed &amp; Stayed
@@ -292,7 +307,39 @@ export const SocialAndMessagesModal: React.FC<SocialAndMessagesModalProps> = ({
                       </div>
 
                       {selectedMsg.status === 'unread' ? (
-                        <div className="space-y-2.5">
+                        selectedMsg.messageType === 'appreciation' ? (
+                          <div className="space-y-3">
+                            <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 space-y-2">
+                              <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                                <Sparkles className="w-4 h-4 text-emerald-400" />
+                                Appreciation &amp; Loyalty Note
+                              </div>
+                              <div className="flex flex-wrap gap-2 text-[11px]">
+                                {selectedMsg.grantedPost && (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 font-semibold">
+                                    New Post: {selectedMsg.grantedPost}
+                                  </span>
+                                )}
+                                {selectedMsg.deniedTicketConstituency && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200">
+                                    Earlier Denied Ticket: {selectedMsg.deniedTicketConstituency}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {selectedMsg.options.map((opt) => (
+                              <button
+                                key={opt.id}
+                                onClick={() => handleResolveOption(selectedMsg.id, opt.id)}
+                                className="w-full text-left p-3.5 rounded-xl border bg-emerald-950/35 hover:bg-emerald-900/50 border-emerald-500/50 transition-colors cursor-pointer space-y-1"
+                              >
+                                <div className="text-xs font-bold text-emerald-200">{opt.label}</div>
+                                <p className="text-[11px] text-emerald-100/80">{opt.description}</p>
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                        <div className="space-y-3">
                           <div className="text-xs font-bold text-white flex items-center gap-1.5">
                             <AlertTriangle className="w-4 h-4 text-amber-400" />
                             Choose Solution (Warning: If they disagree, they will resign &amp; join a different party!)
@@ -334,7 +381,37 @@ export const SocialAndMessagesModal: React.FC<SocialAndMessagesModalProps> = ({
                               </button>
                             );
                           })}
+
+                          {/* Elevate to Big Party Post Option */}
+                          {selectedPolitician && selectedPolitician.partyId === state.playerPartyId && (
+                            <div className="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/35 space-y-2">
+                              <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                                <Award className="w-4 h-4 text-amber-400" />
+                                Or Pacify by Appointing Big Party Post (Zero Funds · Sends Thank-You Note)
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {(
+                                  [
+                                    'Spokesperson',
+                                    'Chief Spokesperson',
+                                    'General Secretary',
+                                    'State Vice President',
+                                    'Campaign Chief',
+                                  ] as PartyPosition[]
+                                ).map((post) => (
+                                  <button
+                                    key={post}
+                                    onClick={() => handleAppointBigPostFromMsg(selectedMsg.politicianId, post)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/40 text-amber-200 text-[11px] font-semibold cursor-pointer transition-colors"
+                                  >
+                                    Make {post}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
+                        )
                       ) : selectedMsg.status === 'resolved_stayed' ? (
                         <div className="p-4 rounded-xl bg-emerald-950/40 border border-emerald-600/50 flex items-start gap-3">
                           <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />

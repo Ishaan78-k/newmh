@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Banknote,
   Briefcase,
   Building2,
@@ -9,8 +10,10 @@ import {
   Gavel,
   Landmark,
   Search,
+  ShieldAlert,
   ShieldCheck,
   UserPlus,
+  Users,
   Vote,
   X,
 } from 'lucide-react';
@@ -21,6 +24,7 @@ import {
   enactControversialExecutiveOrder,
   formStateGovernment,
   getElectedPoliticiansForParty,
+  getHouseWinnersDirectory,
   getInternalVoteContext,
   getLatestElectionSeatTally,
   getMajorityMark,
@@ -28,6 +32,7 @@ import {
   getTotalOutstandingDebtCr,
   INTERNAL_POSITION_META,
   investMunicipalProject,
+  isPartyAlliedAntiPoaching,
   LOAN_PACKAGES,
   poachWinningCandidate,
   repayPartyLoan,
@@ -40,6 +45,7 @@ import { soundEngine } from '../engine/audio';
 import { BMC_CIVIC_ISSUES } from '../data/maharashtraData';
 import {
   CivicIssue,
+  ElectionType,
   GameState,
   InfrastructureProjectId,
   InternalPositionVoteResult,
@@ -49,7 +55,7 @@ import {
 } from '../types/game';
 import { PartySymbolIcon, PoliticianPortrait } from './PartyVisuals';
 
-export type GovModalMode = 'state' | 'bmc' | 'voting' | 'infra' | 'poach' | 'loans';
+export type GovModalMode = 'state' | 'bmc' | 'voting' | 'infra' | 'poach' | 'winners' | 'loans';
 
 interface GovernmentCabinetModalProps {
   state: GameState;
@@ -83,6 +89,10 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [poachSearch, setPoachSearch] = useState('');
   const [poachPartyFilter, setPoachPartyFilter] = useState<string>('ALL');
+  const [winnersHouseTab, setWinnersHouseTab] = useState<ElectionType>('vidhan_sabha');
+  const [winnersSearch, setWinnersSearch] = useState('');
+  const [winnersPartyFilter, setWinnersPartyFilter] = useState<string>('ALL');
+  const [winnersOnlySwitched, setWinnersOnlySwitched] = useState(false);
   const [votePositionId, setVotePositionId] = useState<InternalVotePositionId>(
     state.activeElectionType === 'bmc' ? 'bmc_mayor' : 'chief_minister'
   );
@@ -247,19 +257,17 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
     });
   };
 
-  const handlePoachWinner = (constituencyId: string, promiseCabinetPost: boolean) => {
-    if (!state.liveElection?.completed) return;
-    const electionType = state.liveElection.electionType;
+  const handlePoachWinner = (constituencyId: string, promiseCabinetPost: boolean, houseOverride?: ElectionType) => {
+    const electionType = houseOverride || state.liveElection?.electionType || winnersHouseTab;
+    if (!electionType) return;
     soundEngine.playStamp();
-    onUpdateState((prev) => {
-      const res = poachWinningCandidate(prev, electionType, constituencyId, promiseCabinetPost);
-      if (res.error) {
-        setActionNotice(res.error);
-        return prev;
-      }
-      setActionNotice(res.summary);
-      return res.nextState;
-    });
+    const res = poachWinningCandidate(state, electionType, constituencyId, promiseCabinetPost);
+    if (res.error) {
+      setActionNotice(res.error);
+      return;
+    }
+    setActionNotice(res.summary);
+    onUpdateState(() => res.nextState, res.summary);
   };
 
   const hasVsResults = Object.values(vsTally).some((v) => v > 0);
@@ -268,10 +276,15 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
   const playerParty = state.parties[state.playerPartyId];
   const govtFormed = state.stateGovernment.formed || state.municipalGovernment.formed;
   const completedLive = state.liveElection?.completed ? state.liveElection : null;
+  const poachElectionType: ElectionType | null = useMemo(() => {
+    if (completedLive) return completedLive.electionType;
+    const order: ElectionType[] = ['vidhan_sabha', 'lok_sabha', 'bmc', 'municipal_corp', 'municipal_council'];
+    return order.find((et) => getHouseWinnersDirectory(state, et).length > 0) || null;
+  }, [completedLive, state]);
 
   const switchableWinners = useMemo(() => {
-    if (!completedLive) return [];
-    const raw = getSwitchableWinningCandidates(state, completedLive.electionType);
+    if (!poachElectionType) return [];
+    const raw = getSwitchableWinningCandidates(state, poachElectionType);
     const q = poachSearch.trim().toLowerCase();
     return raw.filter((w) => {
       if (poachPartyFilter !== 'ALL' && w.currentParty.id !== poachPartyFilter) return false;
@@ -281,9 +294,43 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
       }
       return true;
     });
-  }, [state, completedLive, poachSearch, poachPartyFilter]);
+  }, [state, poachElectionType, poachSearch, poachPartyFilter]);
 
-  const playerLiveWon = completedLive ? completedLive.seatTally[state.playerPartyId]?.won || 0 : 0;
+  const poachTally = useMemo(
+    () => (poachElectionType ? getLatestElectionSeatTally(state, poachElectionType) : {}),
+    [state, poachElectionType]
+  );
+  const playerPoachSeats = poachElectionType ? poachTally[state.playerPartyId] || 0 : 0;
+  const poachTotalSeats = poachElectionType ? state.constituencies[poachElectionType].length : 0;
+  const poachMajorityMark = getMajorityMark(poachTotalSeats);
+
+  const houseWinnersList = useMemo(
+    () => getHouseWinnersDirectory(state, winnersHouseTab),
+    [state, winnersHouseTab]
+  );
+
+  const houseWinnersPartyTally = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const w of houseWinnersList) {
+      counts[w.currentPartyId] = (counts[w.currentPartyId] || 0) + 1;
+    }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  }, [houseWinnersList]);
+
+  const filteredHouseWinners = useMemo(() => {
+    const q = winnersSearch.trim().toLowerCase();
+    return houseWinnersList.filter((w) => {
+      if (winnersPartyFilter !== 'ALL' && w.currentPartyId !== winnersPartyFilter) return false;
+      if (winnersOnlySwitched && w.originalPartyId === w.currentPartyId) return false;
+      if (q) {
+        const currP = state.parties[w.currentPartyId];
+        const origP = state.parties[w.originalPartyId];
+        const hay = `${w.politicianName} ${w.constituencyName} ${w.district} ${currP?.name || ''} ${currP?.shortName || ''} ${origP?.shortName || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [houseWinnersList, winnersPartyFilter, winnersOnlySwitched, winnersSearch, state.parties]);
 
   const activeVoteCoalition = useMemo(() => {
     const src = INTERNAL_POSITION_META[votePositionId].electionSource;
@@ -413,6 +460,8 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                   ? 'Internal Party & Coalition Secret Ballot (3 Nominees)'
                   : mode === 'infra'
                   ? 'Maharashtra Infrastructure Works — Real 3D Mumbai Construction'
+                  : mode === 'winners'
+                  ? 'All Elected MLAs, MPs & Corporators (Persisted Until Next Election)'
                   : mode === 'loans'
                   ? 'Party Treasury Credit & Bank Loan Facility'
                   : 'Post-Poll Majority Builder — Acquire Winning Candidates'}
@@ -426,9 +475,11 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                   ? 'Suggest 3 candidates for CM, DyCM, Mayor, State President or Whip — highest ballot votes wins the post.'
                   : mode === 'infra'
                   ? 'Launch and inaugurate Metro, Coastal Road, Sea Link, Hospital, Solar Grid & IT Hub directly in 3D Mumbai.'
+                  : mode === 'winners'
+                  ? 'View every elected MLA, MP & Corporator until the next election — showing exact leader names even after party splits or switches.'
                   : mode === 'loans'
                   ? 'Borrow party funds instantly for campaigns, 3D infra or post-poll deals, and repay EMIs or settle early.'
-                  : 'Negotiate switches with winning Independents or rival MLAs/Corporators to raise your party seat count.'}
+                  : 'Negotiate switches with winning Independents or rival MLAs/MPs/Corporators (respecting Alliance Anti-Poaching Pacts).'}
               </p>
             </div>
           </div>
@@ -450,6 +501,14 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                 }`}
               >
                 BMC &amp; Civic ({bmcTotal})
+              </button>
+              <button
+                onClick={() => setMode('winners')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  mode === 'winners' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                All MLA/MP Winners
               </button>
               <button
                 onClick={() => setMode('voting')}
@@ -1041,8 +1100,235 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                 })}
               </div>
             </div>
+          ) : mode === 'winners' ? (
+            <div className="space-y-5">
+              {/* House Selector */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-1.5 p-1 bg-slate-900 rounded-lg border border-slate-800">
+                  {(
+                    [
+                      { id: 'vidhan_sabha', label: 'Vidhan Sabha (MLAs)' },
+                      { id: 'lok_sabha', label: 'Lok Sabha (MPs)' },
+                      { id: 'bmc', label: 'BMC (Corporators)' },
+                      { id: 'municipal_corp', label: 'Municipal Corp' },
+                      { id: 'municipal_council', label: 'Municipal Council' },
+                    ] as { id: ElectionType; label: string }[]
+                  ).map((ht) => {
+                    const count = getHouseWinnersDirectory(state, ht.id).length;
+                    return (
+                      <button
+                        key={ht.id}
+                        onClick={() => {
+                          setWinnersHouseTab(ht.id);
+                          setWinnersPartyFilter('ALL');
+                        }}
+                        className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                          winnersHouseTab === ht.id
+                            ? 'bg-indigo-500 text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {ht.label} ({count > 0 ? count : 'Pending'})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="text-[11px] text-slate-400">
+                  Persists until next election of this house · Keeps exact leader names across party splits &amp; switches
+                </div>
+              </div>
+
+              {houseWinnersList.length === 0 ? (
+                <div className="p-8 rounded-xl bg-slate-900/60 border border-slate-800 text-center space-y-2">
+                  <Users className="w-8 h-8 text-indigo-400 mx-auto" />
+                  <h3 className="text-base font-bold text-white">
+                    No {winnersHouseTab.replace('_', ' ').toUpperCase()} Winners Recorded Yet
+                  </h3>
+                  <p className="text-xs text-slate-400 max-w-lg mx-auto">
+                    Complete an election for this house in Campaign &amp; Counting to populate every sitting{' '}
+                    {winnersHouseTab === 'lok_sabha' ? 'MP' : winnersHouseTab === 'vidhan_sabha' ? 'MLA' : 'Corporator'} here until the next election.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Live House Tally Strip (including Split Parties!) */}
+                  <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-white">
+                        Live House Strength ({houseWinnersList.length} Total · Majority {getMajorityMark(houseWinnersList.length)})
+                      </span>
+                      <span className="text-slate-400">
+                        Click a party badge to filter · Switched/Split members tracked live
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {houseWinnersPartyTally.map(([pid, cnt]) => {
+                        const p = state.parties[pid];
+                        const isSplit = pid.startsWith('split_');
+                        const selected = winnersPartyFilter === pid;
+                        return (
+                          <button
+                            key={pid}
+                            onClick={() => setWinnersPartyFilter(selected ? 'ALL' : pid)}
+                            className={`px-2.5 py-1.5 rounded-lg border text-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              selected
+                                ? 'bg-indigo-600/30 border-indigo-400 text-white'
+                                : isSplit
+                                ? 'bg-amber-950/35 border-amber-500/40 text-amber-200 hover:bg-amber-900/40'
+                                : 'bg-slate-950 border-slate-800 text-slate-200 hover:border-slate-700'
+                            }`}
+                          >
+                            {p && <PartySymbolIcon symbolId={p.symbolId} color={p.primaryColor} size={16} />}
+                            <span className="font-semibold">{p?.shortName || pid}</span>
+                            <span className="font-bold tabular-nums text-amber-300">{cnt}</span>
+                            {isSplit && (
+                              <span className="text-[10px] px-1 rounded bg-amber-500/20 text-amber-300">SPLIT</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Filters */}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        placeholder="Search exact MLA/MP name, constituency, district, or party..."
+                        value={winnersSearch}
+                        onChange={(e) => setWinnersSearch(e.target.value)}
+                        className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-slate-900 border border-slate-800 text-white"
+                      />
+                    </div>
+                    <select
+                      value={winnersPartyFilter}
+                      onChange={(e) => setWinnersPartyFilter(e.target.value)}
+                      className="px-3 py-2 text-xs rounded-lg bg-slate-900 border border-slate-800 text-white"
+                    >
+                      <option value="ALL">All Parties ({houseWinnersList.length})</option>
+                      {houseWinnersPartyTally.map(([pid, cnt]) => (
+                        <option key={pid} value={pid}>
+                          {state.parties[pid]?.name || pid} ({cnt})
+                        </option>
+                      ))}
+                    </select>
+                    <label className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={winnersOnlySwitched}
+                        onChange={(e) => setWinnersOnlySwitched(e.target.checked)}
+                        className="accent-indigo-500"
+                      />
+                      Split / Switched Party Only (
+                      {houseWinnersList.filter((w) => w.originalPartyId !== w.currentPartyId).length})
+                    </label>
+                  </div>
+
+                  {/* Winners List */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {filteredHouseWinners.slice(0, 90).map((w) => {
+                      const currParty = state.parties[w.currentPartyId];
+                      const origParty = state.parties[w.originalPartyId];
+                      const pol = state.politicians[w.politicianId];
+                      const changedParty = w.originalPartyId !== w.currentPartyId;
+                      const isSplitFaction = w.currentPartyId.startsWith('split_');
+                      const isMine = w.currentPartyId === state.playerPartyId;
+                      const antiPoach = !isMine ? isPartyAlliedAntiPoaching(state, w.currentPartyId) : { blocked: false };
+                      return (
+                        <div
+                          key={`${w.electionType}_${w.constituencyId}`}
+                          className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                            isMine
+                              ? 'bg-emerald-950/20 border-emerald-700/40'
+                              : changedParty
+                              ? 'bg-amber-950/15 border-amber-600/40'
+                              : 'bg-slate-900 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            {pol ? (
+                              <PoliticianPortrait
+                                politician={pol}
+                                partyColor={currParty?.primaryColor}
+                                size={42}
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-full bg-slate-800 flex items-center justify-center text-xs font-bold text-white shrink-0">
+                                {w.politicianName.charAt(0)}
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-sm font-bold text-white truncate">{w.politicianName}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-[10px] font-bold shrink-0">
+                                  {w.houseRole}
+                                </span>
+                              </div>
+                              <div className="text-xs text-slate-300 truncate">
+                                {w.constituencyName} · {w.district}
+                              </div>
+                              <div className="flex items-center gap-1.5 mt-1">
+                                {currParty && (
+                                  <PartySymbolIcon
+                                    symbolId={currParty.symbolId}
+                                    color={currParty.primaryColor}
+                                    size={16}
+                                  />
+                                )}
+                                <span className="text-xs font-semibold text-amber-300 truncate">
+                                  {currParty?.name || w.currentPartyId}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {changedParty && (
+                            <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-[11px] text-amber-200 flex items-center gap-1.5">
+                              <ArrowRightLeft className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <span className="truncate">
+                                {isSplitFaction ? 'Party Split' : 'Switched'}: Elected as{' '}
+                                <strong>{origParty?.shortName || w.originalPartyId}</strong> → Now{' '}
+                                <strong>{currParty?.shortName || w.currentPartyId}</strong>
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-400 tabular-nums">
+                            <span>
+                              {w.votes.toLocaleString()} votes ({w.votePct}%) · +{w.margin.toLocaleString()}
+                            </span>
+                            {!isMine && (
+                              antiPoach.blocked ? (
+                                <span className="px-2 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 text-rose-300 font-semibold">
+                                  Ally Pact
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => handlePoachWinner(w.constituencyId, false, winnersHouseTab)}
+                                  className="px-2 py-1 rounded bg-sky-600/30 hover:bg-sky-600/50 text-sky-200 font-semibold cursor-pointer"
+                                >
+                                  Offer Switch
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {filteredHouseWinners.length > 90 && (
+                    <div className="text-center text-xs text-slate-400">
+                      Showing first 90 of {filteredHouseWinners.length} matching winners — refine search or party filter above.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           ) : mode === 'poach' ? (
-            !completedLive ? (
+            !poachElectionType ? (
               <div className="p-8 rounded-xl bg-slate-900/60 border border-slate-800 text-center space-y-2">
                 <h3 className="text-base font-bold text-white">Complete Live Election Counting First</h3>
                 <p className="text-xs text-slate-400 max-w-lg mx-auto">
@@ -1053,9 +1339,11 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
               <div className="space-y-5">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
                   <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
-                    <div className="text-xs text-slate-400">{playerParty.shortName} Current Seat Count</div>
+                    <div className="text-xs text-slate-400">
+                      {playerParty.shortName} Seat Count ({poachElectionType.replace('_', ' ').toUpperCase()})
+                    </div>
                     <div className="text-2xl font-extrabold text-amber-400 mt-0.5">
-                      {playerLiveWon} / {completedLive.totalSeats} (Majority {completedLive.majorityMark})
+                      {playerPoachSeats} / {poachTotalSeats} (Majority {poachMajorityMark})
                     </div>
                   </div>
                   <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
@@ -1070,9 +1358,20 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                       + Loan
                     </button>
                   </div>
-                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800">
-                    <div className="text-xs text-slate-400">Switchable Rival / Ind Winners</div>
-                    <div className="text-2xl font-extrabold text-sky-400 mt-0.5">{switchableWinners.length}</div>
+                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs text-slate-400">Switchable Rival / Ind Winners</div>
+                      <div className="text-2xl font-extrabold text-sky-400 mt-0.5">{switchableWinners.length}</div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setWinnersHouseTab(poachElectionType);
+                        setMode('winners');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      View All Winners
+                    </button>
                   </div>
                 </div>
 
@@ -1094,10 +1393,10 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                   >
                     <option value="ALL">All Non-Player Winning Parties</option>
                     {Object.values(state.parties)
-                      .filter((p) => p.id !== state.playerPartyId && (completedLive.seatTally[p.id]?.won || 0) > 0)
+                      .filter((p) => p.id !== state.playerPartyId && (poachTally[p.id] || 0) > 0)
                       .map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.shortName} ({completedLive.seatTally[p.id]?.won || 0} won)
+                          {p.shortName} ({poachTally[p.id] || 0} won)
                         </option>
                       ))}
                   </select>
@@ -1107,7 +1406,11 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                   {switchableWinners.slice(0, 60).map((w) => (
                     <div
                       key={w.constituencyId}
-                      className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex flex-col justify-between gap-3"
+                      className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 ${
+                        w.blockedByAlliance
+                          ? 'bg-slate-900/60 border-rose-700/40'
+                          : 'bg-slate-900 border-slate-800'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -1125,24 +1428,36 @@ export const GovernmentCabinetModal: React.FC<GovernmentCabinetModalProps> = ({
                             </div>
                           </div>
                         </div>
+                        {w.blockedByAlliance && (
+                          <span className="px-2 py-0.5 rounded bg-rose-950/70 border border-rose-500/40 text-rose-300 text-[10px] font-bold shrink-0 flex items-center gap-1">
+                            <ShieldAlert className="w-3 h-3" />
+                            Ally Protected
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
-                        <button
-                          onClick={() => handlePoachWinner(w.constituencyId, false)}
-                          disabled={playerParty.treasuryCr < w.baseCostCr}
-                          className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
-                        >
-                          Buy / Sign Deal (₹{w.baseCostCr} Cr)
-                        </button>
-                        <button
-                          onClick={() => handlePoachWinner(w.constituencyId, true)}
-                          disabled={playerParty.treasuryCr < w.costWithPostCr}
-                          className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold cursor-pointer"
-                        >
-                          Assure Post + Switch (₹{w.costWithPostCr} Cr)
-                        </button>
-                      </div>
+                      {w.blockedByAlliance ? (
+                        <div className="pt-2 border-t border-slate-800 text-[11px] text-rose-300">
+                          Alliance Anti-Poaching Pact active with {w.currentParty.shortName}. Dissolve the alliance first to poach their elected winners.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+                          <button
+                            onClick={() => handlePoachWinner(w.constituencyId, false, poachElectionType)}
+                            disabled={playerParty.treasuryCr < w.baseCostCr}
+                            className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Buy / Sign Deal (₹{w.baseCostCr} Cr)
+                          </button>
+                          <button
+                            onClick={() => handlePoachWinner(w.constituencyId, true, poachElectionType)}
+                            disabled={playerParty.treasuryCr < w.costWithPostCr}
+                            className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold cursor-pointer"
+                          >
+                            Assure Post + Switch (₹{w.costWithPostCr} Cr)
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

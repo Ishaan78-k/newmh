@@ -39,6 +39,7 @@ import {
   ElectionScheduleState,
   ElectionType,
   GameState,
+  HouseWinnerRecord,
   IdeologyType,
   InfrastructureProject,
   InfrastructureProjectId,
@@ -52,6 +53,7 @@ import {
   Party,
   PartyEvent,
   PartyLoan,
+  PartyPosition,
   PartySplitRecord,
   PartySymbolId,
   PoachedWinnerRecord,
@@ -467,6 +469,7 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     visitingLeader: null,
     infrastructureProjects: createDefaultInfrastructureProjects(),
     poachedWinners: [],
+    houseWinners: {},
     loans: [],
     internalVoteHistory: [],
     worldZone: 'mumbai_city',
@@ -526,6 +529,66 @@ export function createInitialGameState(config: NewCampaignConfig): GameState {
     const seeded = seedDissatisfiedMembers(state, 22);
     state.politicians = seeded.politicians;
     state.dissatisfiedMeeting = seeded.dissatisfiedMeeting;
+
+    // Populate sitting 288 Vidhan Sabha MLA winners for CM preset so "View All MLA/MP Winners" works immediately
+    const vsWinners: HouseWinnerRecord[] = [];
+    const partySeatQuota = { ...seatResults };
+    const partyOrder = Object.entries(partySeatQuota)
+      .filter(([, cnt]) => cnt > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([pid]) => pid);
+    const usedPolForWin = new Set<string>();
+    const partyPools: Record<string, Politician[]> = {};
+    for (const pid of Object.keys(state.parties)) {
+      partyPools[pid] = Object.values(state.politicians).filter((p) => p.partyId === pid && p.status === 'active');
+    }
+    let seatAssignCursor = 0;
+    for (const c of state.constituencies.vidhan_sabha) {
+      let chosenPid = partyOrder.find((pid) => (partySeatQuota[pid] || 0) > 0) || playerPartyId;
+      // Distribute proportionally rather than all of one party first
+      for (let step = 0; step < partyOrder.length; step++) {
+        const candidatePid = partyOrder[(seatAssignCursor + step) % partyOrder.length];
+        if ((partySeatQuota[candidatePid] || 0) > 0) {
+          chosenPid = candidatePid;
+          break;
+        }
+      }
+      seatAssignCursor++;
+      partySeatQuota[chosenPid] = Math.max(0, (partySeatQuota[chosenPid] || 1) - 1);
+
+      const ticketPolId =
+        chosenPid === playerPartyId
+          ? state.tickets.vidhan_sabha[c.id]
+          : state.allPartyTickets.vidhan_sabha[c.id]?.[chosenPid];
+      const pool = partyPools[chosenPid] || [];
+      const winnerPol =
+        (ticketPolId && !usedPolForWin.has(ticketPolId) ? state.politicians[ticketPolId] : undefined) ||
+        pool.find((p) => !usedPolForWin.has(p.id) && p.district === c.district) ||
+        pool.find((p) => !usedPolForWin.has(p.id)) ||
+        pool[0];
+      if (winnerPol) {
+        usedPolForWin.add(winnerPol.id);
+        winnerPol.houseRole = 'MLA';
+        vsWinners.push({
+          constituencyId: c.id,
+          constituencyName: c.name,
+          district: c.district,
+          region: c.region,
+          electionType: 'vidhan_sabha',
+          houseRole: 'MLA',
+          politicianId: winnerPol.id,
+          politicianName: winnerPol.fullName,
+          originalPartyId: chosenPid,
+          currentPartyId: chosenPid,
+          votes: 92400 + ((c.number * 417) % 34000),
+          votePct: Number((43.5 + ((c.number * 7) % 12)).toFixed(1)),
+          margin: 8200 + ((c.number * 613) % 19000),
+          electedDay: 1,
+          electedYear: state.cycleYear,
+        });
+      }
+    }
+    state.houseWinners = { vidhan_sabha: vsWinners };
   }
 
   // Seed initial Candidate Grievance Message & Social Media Feed
@@ -744,11 +807,30 @@ export function assignPlayerTicket(
     };
   }
 
-  // Recruit from another party if needed
+  // Recruit from another party if needed (strictly respect Alliance Anti-Poaching Pact!)
   let recruitedBoost = false;
   if (candidate.partyId !== next.playerPartyId && candidate.partyId !== 'ind') {
+    const antiPoach = isPartyAlliedAntiPoaching(next, candidate.partyId);
+    if (antiPoach.blocked) {
+      return {
+        nextState: state,
+        result: {
+          constituencyId,
+          assignedPoliticianId: politicianId,
+          reactionType: 'dissatisfaction',
+          message: `Alliance Anti-Poaching Rule: Cannot poach ${candidate.fullName} from active coalition partner ${next.parties[candidate.partyId]?.shortName}. Break the alliance first if you intend to recruit their leaders.`,
+        },
+      };
+    }
+    const oldPartyId = candidate.partyId;
     candidate.partyId = next.playerPartyId;
     candidate.loyalty = Math.max(45, candidate.loyalty - 12);
+    syncWinnerPartyChange(
+      next,
+      candidate.id,
+      next.playerPartyId,
+      `Switched from ${next.parties[oldPartyId]?.shortName || oldPartyId} to accept ${constituency.name} ticket`
+    );
     recruitedBoost = true;
   } else if (candidate.partyId === 'ind') {
     next.supportedIndependents[constituencyId] = politicianId;
@@ -780,6 +862,8 @@ export function assignPlayerTicket(
     const displaced = next.politicians[previousPolId];
     displaced.relationshipWithPlayer = Math.max(-100, displaced.relationshipWithPlayer - 28);
     displaced.loyalty = Math.max(10, displaced.loyalty - 22);
+    displaced.deniedTicketAtDay = next.day;
+    displaced.deniedTicketConstituency = constituency.name;
 
     if (displaced.loyalty < 45 && displaced.localInfluence > 65) {
       // Rebellion! Contests as Independent rebel + sends angry grievance message!
@@ -812,7 +896,7 @@ export function assignPlayerTicket(
         next,
         displaced,
         `Ticket Replaced in ${constituency.name}`,
-        `You dropped my name from ${constituency.name} for ${candidate.fullName}. Give me an urgent resolution or I am joining a rival Maharashtra party today.`,
+        `You dropped my name from ${constituency.name} for ${candidate.fullName}. Give me a major party post or urgent resolution, or I am joining a rival Maharashtra party.`,
         `Dropped from ${constituency.name} ticket`
       );
     } else {
@@ -822,7 +906,7 @@ export function assignPlayerTicket(
         next,
         displaced,
         `Unhappy Over ${constituency.name} Ticket Decision`,
-        `I worked hard in ${constituency.name}, yet ${candidate.fullName} was chosen over me. How will you accommodate my leadership and supporters?`,
+        `I worked hard in ${constituency.name}, yet you have not given me the election ticket and chose ${candidate.fullName}. How will you accommodate my leadership (like Spokesperson or General Secretary)?`,
         `Replaced in ${constituency.name}`
       );
     }
@@ -839,11 +923,13 @@ export function assignPlayerTicket(
     );
     if (sidelined && sidelined.popularity >= 58) {
       sidelined.relationshipWithPlayer = Math.max(-100, sidelined.relationshipWithPlayer - 10);
+      sidelined.deniedTicketAtDay = next.day;
+      sidelined.deniedTicketConstituency = constituency.name;
       queueCandidateGrievance(
         next,
         sidelined,
         `Passed Over for ${constituency.name} Nomination`,
-        `Our ${sidelined.district} cadres expected my nomination for ${constituency.name} instead of ${candidate.fullName}. Please offer a fair solution or rival parties are already calling me.`,
+        `Our ${sidelined.district} cadres expected my nomination for ${constituency.name} instead of ${candidate.fullName}. You have not given me the ticket — please give me a big party responsibility or fair solution.`,
         `Passed over in ${constituency.name}`
       );
     }
@@ -1104,12 +1190,19 @@ export function finalizeAllianceAgreement(state: GameState, negotiation: Allianc
     promisedMinistriesCount: {
       [targetParty.id]: negotiation.offeredMinistries,
     },
-    commonStrategy: 'Joint statewide rallies, unified booth management, and common minimum development agenda.',
-    postElectionTerms: `Power-sharing proportional to seats won; ${
+    commonStrategy: 'Joint statewide rallies, unified booth management, strict anti-poaching pact, and common minimum agenda.',
+    postElectionTerms: `Binding Coalition Dharma: ${
       negotiation.offeredDeputyCm ? `${targetParty.shortName} receives Deputy CM post` : 'Cabinet berths as agreed'
-    }.`,
-    stability: 80,
+    }; zero poaching of partner leaders/MLAs/MPs permitted.`,
+    stability: 84,
     active: true,
+    cohesion: 84,
+    breachesCount: 0,
+    antiPoachingPact: true,
+    seatDisciplineStrict: !negotiation.allowFriendlyContests,
+    jointManifestoLocked: true,
+    promisedPostHonored: true,
+    lastRuleEvent: `Binding pact signed with strict Anti-Poaching & Seat-Sharing rules (${targetSeats.length} partner seats).`,
   };
 
   next.alliances = next.alliances.filter(
@@ -1122,25 +1215,143 @@ export function finalizeAllianceAgreement(state: GameState, negotiation: Allianc
     id: `news_ally_${Date.now()}`,
     day: next.day,
     category: 'ALLIANCE',
-    headline: `Official Alliance Signed: ${agreement.name}`,
-    summary: `${playerParty.shortName} (${playerSeats.length} seats) and ${targetParty.shortName} (${targetSeats.length} seats) seal pre-election seat-sharing agreement. (Fictional)`,
+    headline: `Binding Alliance Signed: ${agreement.name}`,
+    summary: `${playerParty.shortName} (${playerSeats.length} seats) and ${targetParty.shortName} (${targetSeats.length} seats) seal pre-election seat-sharing & anti-poaching pact. (Fictional)`,
     isFictionalDisclaimer: true,
   });
 
   return next;
 }
 
+export function isPartyAlliedAntiPoaching(
+  state: GameState,
+  targetPartyId: string
+): { blocked: boolean; alliance?: AllianceAgreement } {
+  if (!targetPartyId || targetPartyId === state.playerPartyId || targetPartyId === 'ind') {
+    return { blocked: false };
+  }
+  const ally = (state.alliances || []).find(
+    (a) =>
+      a.active &&
+      a.antiPoachingPact !== false &&
+      a.partnerPartyIds.includes(state.playerPartyId) &&
+      a.partnerPartyIds.includes(targetPartyId)
+  );
+  return ally ? { blocked: true, alliance: ally } : { blocked: false };
+}
+
+export function getAllianceTransferFactor(ally: AllianceAgreement): number {
+  const cohesion = ally.cohesion ?? ally.stability ?? 80;
+  if (cohesion >= 75) return 0.84;
+  if (cohesion >= 50) return 0.72;
+  if (cohesion >= 30) return 0.46;
+  return 0.24;
+}
+
+export function holdJointAllianceSummit(
+  state: GameState,
+  allianceId: string
+): { nextState: GameState; summary: string; error?: string } {
+  const next = structuredClone(state);
+  const ally = next.alliances.find((a) => a.id === allianceId && a.active);
+  const playerParty = next.parties[next.playerPartyId];
+  if (!ally || !playerParty) {
+    return { nextState: state, summary: '', error: 'Active alliance agreement not found.' };
+  }
+  const costCr = 2.0;
+  if (playerParty.treasuryCr < costCr) {
+    return { nextState: state, summary: '', error: `Requires ₹${costCr} Cr to host Joint Coalition Coordination Summit.` };
+  }
+
+  playerParty.treasuryCr = Number((playerParty.treasuryCr - costCr).toFixed(1));
+  ally.cohesion = Math.min(100, (ally.cohesion ?? ally.stability ?? 75) + 16);
+  ally.stability = Math.min(100, ally.stability + 12);
+  ally.lastRuleEvent = `Joint Coordination Summit held on Day ${next.day} (+16% Cohesion, stronger vote transfer).`;
+  playerParty.publicTrust = Math.min(99, Number((playerParty.publicTrust + 0.9).toFixed(1)));
+  if (next.stateGovernment.formed) {
+    next.stateGovernment.stability = Math.min(100, next.stateGovernment.stability + 6);
+  }
+
+  next.news.unshift({
+    id: `news_summit_${Date.now()}`,
+    day: next.day,
+    category: 'ALLIANCE',
+    headline: `Coalition Unity Summit Strengthens ${ally.name}`,
+    summary: `Partners reaffirm joint manifesto, booth-level vote transfer, and anti-poaching discipline (${ally.cohesion}% cohesion). (Fictional)`,
+    isFictionalDisclaimer: true,
+  });
+
+  return {
+    nextState: next,
+    summary: `Joint Summit held with ${ally.name}! Cohesion rose to ${ally.cohesion}% (Transfer Synergy ${Math.round(
+      getAllianceTransferFactor(ally) * 100
+    )}%).`,
+  };
+}
+
 export function dissolveAlliance(state: GameState, allianceId: string): GameState {
   const next = structuredClone(state);
   const target = next.alliances.find((a) => a.id === allianceId);
-  if (target) {
+  if (target && target.active) {
     target.active = false;
+    target.cohesion = 0;
+    target.stability = 0;
+    target.lastRuleEvent = `Alliance broken on Day ${next.day} — betrayal penalty triggered.`;
+
+    const playerParty = next.parties[next.playerPartyId];
+    if (playerParty) {
+      playerParty.publicTrust = Math.max(8, Number((playerParty.publicTrust - 4.5).toFixed(1)));
+    }
+    next.nextElectionSwingPenalty = Number(((next.nextElectionSwingPenalty || 0) - 2.0).toFixed(1));
+
+    const droppedPartners = target.partnerPartyIds.filter((pid) => pid !== next.playerPartyId);
+    let lostGovMajority = false;
+
+    if (next.stateGovernment.formed && droppedPartners.some((pid) => next.stateGovernment.rulingCoalitionPartyIds.includes(pid) || next.stateGovernment.outsideSupportPartyIds.includes(pid))) {
+      next.stateGovernment.rulingCoalitionPartyIds = next.stateGovernment.rulingCoalitionPartyIds.filter(
+        (pid) => !droppedPartners.includes(pid)
+      );
+      next.stateGovernment.outsideSupportPartyIds = next.stateGovernment.outsideSupportPartyIds.filter(
+        (pid) => !droppedPartners.includes(pid)
+      );
+      next.stateGovernment.deputyCmIds = next.stateGovernment.deputyCmIds.filter(
+        (id) => !droppedPartners.includes(next.politicians[id]?.partyId || '')
+      );
+      const tally = getLatestElectionSeatTally(next, 'vidhan_sabha');
+      const totalSeats = next.constituencies.vidhan_sabha.length;
+      const majorityMark = getMajorityMark(totalSeats);
+      const coalitionSet = new Set([
+        ...next.stateGovernment.rulingCoalitionPartyIds,
+        ...next.stateGovernment.outsideSupportPartyIds,
+      ]);
+      let newFor = 0;
+      coalitionSet.forEach((pid) => {
+        newFor += tally[pid] || 0;
+      });
+      next.stateGovernment.floorTestVotesFor = newFor;
+      next.stateGovernment.floorTestVotesAgainst = Math.max(0, totalSeats - newFor);
+      next.stateGovernment.stability = Math.max(12, next.stateGovernment.stability - 28);
+      if (newFor < majorityMark) {
+        next.stateGovernment.noConfidenceActive = true;
+        next.stateGovernment.noConfidenceReason = `Coalition partner withdrew MLAs after ${target.name} collapsed (${newFor}/${majorityMark} needed)!`;
+        lostGovMajority = true;
+      }
+    }
+
+    if (next.municipalGovernment.formed && droppedPartners.some((pid) => next.municipalGovernment.rulingPartyIds.includes(pid))) {
+      next.municipalGovernment.rulingPartyIds = next.municipalGovernment.rulingPartyIds.filter(
+        (pid) => !droppedPartners.includes(pid)
+      );
+    }
+
     next.news.unshift({
       id: `news_break_${Date.now()}`,
       day: next.day,
       category: 'ALLIANCE',
-      headline: `Alliance Collapse: ${target.name} splits before polls`,
-      summary: `Seat-sharing and leadership disagreements lead partners to contest independently. (Fictional)`,
+      headline: `Alliance Collapse: ${target.name} Splits (-4.5% Trust${lostGovMajority ? ', Govt in Minority!' : ''})`,
+      summary: `Breaking the coalition pact triggered betrayal backlash (-4.5% Trust, -2.0 swing)${
+        lostGovMajority ? ' and stripped majority support in Vidhan Bhavan!' : ' as partners walk away.'
+      } (Fictional)`,
       isFictionalDisclaimer: true,
     });
     seedAiTicketsForAllElections(next);
@@ -1332,13 +1543,18 @@ export function computeConstituencyEffectiveScores(
     const pol = polId ? state.politicians[polId] : undefined;
     const candBonus = pol ? (pol.popularity * 0.14 + pol.localInfluence * 0.12 + pol.campaignStrength * 0.1) - 18 : 0;
 
-    // Alliance transfer bonus (if seat is part of an alliance, partner voters transfer ~75%)
+    // Alliance transfer bonus scaled dynamically by Coalition Cohesion & Friendly Contest Rules
     let allianceTransfer = 0;
     for (const ally of activeAlliances) {
-      if (ally.partnerPartyIds.includes(pid) && ally.seatAllocation[pid]?.includes(c.id)) {
+      if (
+        !ally.friendlyContestSeats.includes(c.id) &&
+        ally.partnerPartyIds.includes(pid) &&
+        ally.seatAllocation[pid]?.includes(c.id)
+      ) {
+        const factor = getAllianceTransferFactor(ally);
         for (const partnerId of ally.partnerPartyIds) {
           if (partnerId !== pid) {
-            allianceTransfer += (c.partyStrengths[partnerId] || 0) * 0.72;
+            allianceTransfer += (c.partyStrengths[partnerId] || 0) * factor;
           }
         }
       }
@@ -1681,6 +1897,40 @@ export function stepLiveCountingRound(state: GameState, roundsToAdvance = 1): Ga
     };
     next.electionHistory.unshift(histEntry);
 
+    // Persist FULL Elected MLA / MP / Corporator Winners Directory until the next election of THIS house!
+    const houseRole: 'MLA' | 'MP' | 'Corporator' =
+      live.electionType === 'lok_sabha' ? 'MP' : live.electionType === 'vidhan_sabha' ? 'MLA' : 'Corporator';
+    const winnerRecords: HouseWinnerRecord[] = [];
+    for (const cState of Object.values(live.constituencies)) {
+      const winnerCand = cState.candidates[0];
+      const winPid = cState.declaredWinnerPartyId;
+      if (!winnerCand || !winPid) continue;
+      const pol = next.politicians[winnerCand.candidateId];
+      if (pol) {
+        pol.houseRole = houseRole;
+        pol.previousWins = (pol.previousWins || 0) + 1;
+      }
+      winnerRecords.push({
+        constituencyId: cState.constituencyId,
+        constituencyName: cState.name,
+        district: cState.district,
+        region: cState.region,
+        electionType: live.electionType,
+        houseRole,
+        politicianId: winnerCand.candidateId,
+        politicianName: pol?.fullName || winnerCand.candidateName,
+        originalPartyId: winPid,
+        currentPartyId: winPid,
+        votes: winnerCand.cumulativeVotes,
+        votePct: winnerCand.votePct,
+        margin: cState.margin,
+        electedDay: next.day,
+        electedYear: next.cycleYear,
+      });
+    }
+    if (!next.houseWinners) next.houseWinners = {};
+    next.houseWinners[live.electionType] = winnerRecords;
+
     next.news.unshift({
       id: `news_final_${Date.now()}`,
       day: next.day,
@@ -1714,10 +1964,114 @@ export function stepLiveCountingRound(state: GameState, roundsToAdvance = 1): Ga
 }
 
 // ==================================================
+// PERSISTENT HOUSE WINNERS DIRECTORY & PARTY-CHANGE SYNC
+// ==================================================
+
+export function getHouseWinnersDirectory(state: GameState, electionType: ElectionType): HouseWinnerRecord[] {
+  const persisted = state.houseWinners?.[electionType];
+  if (Array.isArray(persisted) && persisted.length > 0) {
+    return persisted;
+  }
+  const live = state.liveElection;
+  if (live && live.completed && live.electionType === electionType) {
+    const role: 'MLA' | 'MP' | 'Corporator' =
+      electionType === 'lok_sabha' ? 'MP' : electionType === 'vidhan_sabha' ? 'MLA' : 'Corporator';
+    return Object.values(live.constituencies)
+      .map((c) => {
+        const w = c.candidates[0];
+        if (!w || !c.declaredWinnerPartyId) return null;
+        return {
+          constituencyId: c.constituencyId,
+          constituencyName: c.name,
+          district: c.district,
+          region: c.region,
+          electionType,
+          houseRole: role,
+          politicianId: w.candidateId,
+          politicianName: state.politicians[w.candidateId]?.fullName || w.candidateName,
+          originalPartyId: c.declaredWinnerPartyId,
+          currentPartyId: c.declaredWinnerPartyId,
+          votes: w.cumulativeVotes,
+          votePct: w.votePct,
+          margin: c.margin,
+          electedDay: state.day,
+          electedYear: state.cycleYear,
+        } as HouseWinnerRecord;
+      })
+      .filter((x): x is HouseWinnerRecord => x !== null);
+  }
+  return [];
+}
+
+export function syncWinnerPartyChange(
+  next: GameState,
+  politicianId: string,
+  newPartyId: string,
+  note: string
+): { mla: number; mp: number; corporator: number } {
+  const flipped = { mla: 0, mp: 0, corporator: 0 };
+
+  if (next.houseWinners) {
+    for (const [etKey, list] of Object.entries(next.houseWinners)) {
+      const et = etKey as ElectionType;
+      if (!Array.isArray(list)) continue;
+      for (const rec of list) {
+        if (rec.politicianId === politicianId && rec.currentPartyId !== newPartyId) {
+          const oldPid = rec.currentPartyId;
+          // Preserve exact same politicianName & originalPartyId while updating currentPartyId to new/split party!
+          rec.currentPartyId = newPartyId;
+          rec.switchedOrSplitAtDay = next.day;
+          rec.statusNote = note;
+          if (et === 'vidhan_sabha') flipped.mla += 1;
+          else if (et === 'lok_sabha') flipped.mp += 1;
+          else flipped.corporator += 1;
+
+          const histMatch = next.electionHistory.find((h) => h.electionType === et);
+          if (histMatch) {
+            histMatch.seatResults[oldPid] = Math.max(0, (histMatch.seatResults[oldPid] || 1) - 1);
+            histMatch.seatResults[newPartyId] = (histMatch.seatResults[newPartyId] || 0) + 1;
+          }
+        }
+      }
+    }
+  }
+
+  if (next.liveElection?.completed) {
+    const live = next.liveElection;
+    for (const cState of Object.values(live.constituencies)) {
+      const winnerCand = cState.candidates[0];
+      if (winnerCand && winnerCand.candidateId === politicianId && cState.declaredWinnerPartyId !== newPartyId) {
+        const oldPid = cState.declaredWinnerPartyId;
+        if (oldPid && live.seatTally[oldPid]) {
+          live.seatTally[oldPid].won = Math.max(0, live.seatTally[oldPid].won - 1);
+        }
+        if (!live.seatTally[newPartyId]) {
+          live.seatTally[newPartyId] = { leading: 0, won: 0 };
+        }
+        live.seatTally[newPartyId].won += 1;
+        winnerCand.partyId = newPartyId;
+        cState.declaredWinnerPartyId = newPartyId;
+        cState.leadingPartyId = newPartyId;
+      }
+    }
+  }
+
+  return flipped;
+}
+
+// ==================================================
 // GOVERNMENT FORMATION (CM & CABINET) & BMC MAYOR
 // ==================================================
 
 export function getLatestElectionSeatTally(state: GameState, electionType: ElectionType): Record<string, number> {
+  const persisted = state.houseWinners?.[electionType];
+  if (Array.isArray(persisted) && persisted.length > 0) {
+    const out: Record<string, number> = {};
+    for (const w of persisted) {
+      out[w.currentPartyId] = (out[w.currentPartyId] || 0) + 1;
+    }
+    return out;
+  }
   if (state.liveElection && state.liveElection.electionType === electionType && state.liveElection.completed) {
     const out: Record<string, number> = {};
     for (const [pid, t] of Object.entries(state.liveElection.seatTally)) {
@@ -1734,6 +2088,14 @@ export function getElectedPoliticiansForParty(
   electionType: ElectionType,
   partyId: string
 ): Politician[] {
+  const persisted = state.houseWinners?.[electionType];
+  if (Array.isArray(persisted) && persisted.length > 0) {
+    const list = persisted
+      .filter((w) => w.currentPartyId === partyId)
+      .map((w) => state.politicians[w.politicianId])
+      .filter((p): p is Politician => Boolean(p));
+    if (list.length > 0) return list;
+  }
   if (state.liveElection && state.liveElection.electionType === electionType && state.liveElection.completed) {
     const wonIds = new Set<string>();
     for (const c of Object.values(state.liveElection.constituencies)) {
@@ -1828,6 +2190,59 @@ export function formStateGovernment(
       },
     ];
 
+    // Strong Coalition Dharma Check: Verify pre-poll Vidhan Sabha alliance promises!
+    for (const ally of next.alliances || []) {
+      if (!ally.active || ally.electionType !== 'vidhan_sabha' || !ally.partnerPartyIds.includes(next.playerPartyId)) {
+        continue;
+      }
+      const partnerIds = ally.partnerPartyIds.filter((pid) => pid !== next.playerPartyId);
+      for (const partnerId of partnerIds) {
+        const partnerName = next.parties[partnerId]?.shortName || partnerId;
+        const included = params.rulingCoalitionPartyIds.includes(partnerId);
+        if (!included) {
+          ally.breachesCount = (ally.breachesCount || 0) + 1;
+          ally.cohesion = Math.max(0, (ally.cohesion ?? ally.stability ?? 80) - 36);
+          ally.stability = Math.max(0, ally.stability - 30);
+          ally.promisedPostHonored = false;
+          ally.lastRuleEvent = `BREACH: ${partnerName} excluded from Ruling Coalition despite pre-poll alliance!`;
+        } else {
+          const promisedDyCm = ally.deputyCmParties.includes(partnerId);
+          const gotDyCm = params.deputyCmIds.some((id) => next.politicians[id]?.partyId === partnerId);
+          if (promisedDyCm && !gotDyCm) {
+            ally.breachesCount = (ally.breachesCount || 0) + 1;
+            ally.cohesion = Math.max(0, (ally.cohesion ?? ally.stability ?? 80) - 22);
+            ally.stability = Math.max(0, ally.stability - 16);
+            ally.promisedPostHonored = false;
+            ally.lastRuleEvent = `Coalition Rule Violation: Promised Deputy CM denied to ${partnerName}!`;
+          } else {
+            ally.cohesion = Math.min(100, (ally.cohesion ?? ally.stability ?? 80) + 8);
+            ally.promisedPostHonored = true;
+            ally.lastRuleEvent = `Coalition Dharma honored with ${partnerName} (+8% Cohesion).`;
+          }
+        }
+        if ((ally.cohesion ?? 80) < 30 || (ally.breachesCount || 0) >= 3) {
+          ally.active = false;
+          next.stateGovernment.rulingCoalitionPartyIds = next.stateGovernment.rulingCoalitionPartyIds.filter(
+            (pid) => pid !== partnerId
+          );
+          const partnerSeats = tally[partnerId] || 0;
+          next.stateGovernment.floorTestVotesFor = Math.max(0, next.stateGovernment.floorTestVotesFor - partnerSeats);
+          if (next.stateGovernment.floorTestVotesFor < majorityMark) {
+            next.stateGovernment.noConfidenceActive = true;
+            next.stateGovernment.noConfidenceReason = `${partnerName} withdrew MLAs after repeated Coalition Rule breaches!`;
+          }
+          next.news.unshift({
+            id: `news_dharma_${Date.now()}`,
+            day: next.day,
+            category: 'BREAKING',
+            headline: `Coalition Pact Broken: ${partnerName} Pulls Support Over Denied Berths!`,
+            summary: `Repeated breaches of pre-poll alliance terms pushed ${ally.name} below breaking point. (Fictional Simulation)`,
+            isFictionalDisclaimer: true,
+          });
+        }
+      }
+    }
+
     const cmName = next.politicians[params.chiefMinisterId]?.fullName || 'Chief Minister';
     if (next.electionHistory[0]?.electionType === 'vidhan_sabha') {
       next.electionHistory[0].chiefMinisterName = cmName;
@@ -1868,6 +2283,28 @@ export function assignMinistryPortfolio(state: GameState, ministryId: string, po
     if (assigned.length > 0) {
       const avg = assigned.reduce((s, m) => s + m.ministerPerformance, 0) / assigned.length;
       next.stateGovernment.publicSatisfaction = Math.round(avg);
+    }
+
+    // Check promised cabinet quota for active Vidhan Sabha coalition allies
+    for (const ally of next.alliances || []) {
+      if (!ally.active || ally.electionType !== 'vidhan_sabha' || !ally.partnerPartyIds.includes(next.playerPartyId)) {
+        continue;
+      }
+      for (const partnerId of ally.partnerPartyIds) {
+        if (partnerId === next.playerPartyId) continue;
+        const promised = ally.promisedMinistriesCount[partnerId] || 0;
+        if (promised <= 0) continue;
+        const held = next.stateGovernment.ministries.filter(
+          (m) => m.ministerId && next.politicians[m.ministerId]?.partyId === partnerId
+        ).length;
+        if (pol.partyId === partnerId) {
+          ally.cohesion = Math.min(100, (ally.cohesion ?? ally.stability ?? 78) + 3);
+          ally.lastRuleEvent = `${next.parties[partnerId]?.shortName} holds ${held}/${promised} promised Cabinet ministries.`;
+          if (held >= promised) {
+            ally.promisedPostHonored = true;
+          }
+        }
+      }
     }
   }
   return next;
@@ -2740,6 +3177,9 @@ function defectPoliticianToRival(
   pol.loyalty = 74;
   pol.relationshipWithPlayer = -65;
 
+  // Preserve exact same politicianName while moving any elected seat in houseWinners to newPartyId
+  syncWinnerPartyChange(next, pol.id, newPartyId, `Defected from ${oldPartyShort} to ${newPartyShort}`);
+
   // Give them a ticket in the rival party in their home district!
   const targetSeat =
     next.constituencies.vidhan_sabha.find((c) => c.district === pol.district) ||
@@ -2779,6 +3219,134 @@ function defectPoliticianToRival(
   return { newPartyId, newPartyShort };
 }
 
+export const BIG_PARTY_POSTS: PartyPosition[] = [
+  'State President',
+  'State Vice President',
+  'Chief Spokesperson',
+  'General Secretary',
+  'Campaign Chief',
+  'Legislative Whip',
+  'Youth Wing Leader',
+  'Spokesperson',
+];
+
+export function appointLeaderToPartyPost(
+  state: GameState,
+  politicianId: string,
+  newPosition: PartyPosition
+): { nextState: GameState; sentThankYou: boolean; summary: string } {
+  const next = structuredClone(state);
+  const pol = next.politicians[politicianId];
+  const party = next.parties[next.playerPartyId];
+  if (!pol || !party) {
+    return { nextState: state, sentThankYou: false, summary: 'Politician not found.' };
+  }
+
+  const isBigPost = BIG_PARTY_POSTS.includes(newPosition);
+  const hadPriorGrievance = (next.candidateMessages || []).some(
+    (m) => m.politicianId === pol.id && m.messageType !== 'appreciation'
+  );
+  const wasTicketDenied =
+    Boolean(pol.deniedTicketAtDay) ||
+    Boolean(pol.deniedTicketConstituency) ||
+    (next.candidateMessages || []).some(
+      (m) => m.politicianId === pol.id && /ticket|passed over|replaced/i.test(`${m.subject} ${m.triggerReason}`)
+    );
+  const wasUnhappy =
+    wasTicketDenied ||
+    hadPriorGrievance ||
+    pol.loyalty < 65 ||
+    pol.relationshipWithPlayer < 25 ||
+    (pol.satisfaction ?? 70) < 55 ||
+    pol.status === 'resigned';
+
+  pol.position = newPosition;
+  pol.status = 'active';
+  pol.loyalty = Math.min(100, pol.loyalty + (isBigPost ? 22 : 8));
+  pol.relationshipWithPlayer = Math.min(100, pol.relationshipWithPlayer + (isBigPost ? 26 : 12));
+  pol.satisfaction = Math.min(98, (pol.satisfaction ?? 55) + (isBigPost ? 30 : 12));
+  pol.defectionProbability = Math.max(2, (pol.defectionProbability ?? 25) - (isBigPost ? 28 : 10));
+
+  let sentThankYou = false;
+  if (isBigPost && wasUnhappy && pol.partyId === next.playerPartyId) {
+    sentThankYou = true;
+    // Mark any open grievance from this leader as resolved
+    for (const m of next.candidateMessages || []) {
+      if (m.politicianId === pol.id && m.status === 'unread' && m.messageType !== 'appreciation') {
+        m.status = 'resolved_stayed';
+        m.resolutionSummary = `Pacified after appointing ${pol.fullName} as ${newPosition}.`;
+      }
+    }
+
+    const ticketLabel = pol.deniedTicketConstituency ? ` for ${pol.deniedTicketConstituency}` : '';
+    const daysElapsed = pol.deniedTicketAtDay ? Math.max(0, next.day - pol.deniedTicketAtDay) : 0;
+    const messageBody = wasTicketDenied
+      ? `President, you have not given me the election ticket${ticketLabel}${
+          daysElapsed > 0 ? ` (${daysElapsed} days ago)` : ''
+        }, and I was deeply hurt — but appointing me as ${newPosition} has made me happy now! I stand completely loyal with ${party.shortName} and will rally ${pol.district} for our victory.`
+      : `President, I had messaged you earlier when I was unhappy — but giving me the big party responsibility of ${newPosition} has made me happy now! My supporters across ${pol.district} and I are fully loyal to ${party.shortName}.`;
+
+    const appreciationMsg: CandidateGrievanceMessage = {
+      id: `cmsg_thanks_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      day: next.day,
+      politicianId: pol.id,
+      senderName: pol.fullName,
+      senderPosition: newPosition,
+      district: pol.district,
+      subject: `Happy & Loyal Now — Thank You for ${newPosition}!`,
+      messageText: messageBody,
+      triggerReason: `Elevated to ${newPosition}${wasTicketDenied ? ' after ticket denial' : ''}`,
+      status: 'unread',
+      messageType: 'appreciation',
+      grantedPost: newPosition,
+      deniedTicketConstituency: pol.deniedTicketConstituency,
+      options: [
+        {
+          id: 'opt_acknowledge_thanks',
+          label: 'Acknowledge Loyalty & Welcome to Core Team',
+          description: `Mark ${pol.fullName}'s thank-you note as read (+0.4% Public Trust).`,
+          costCr: 0,
+          loyaltyDelta: 4,
+          trustDelta: 0.4,
+          acceptProbability: 1,
+        },
+      ],
+    };
+
+    if (!next.candidateMessages) next.candidateMessages = [];
+    next.candidateMessages.unshift(appreciationMsg);
+    pol.deniedTicketAtDay = undefined;
+
+    party.publicTrust = Math.min(99, Number((party.publicTrust + 0.8).toFixed(1)));
+    next.news.unshift({
+      id: `news_post_${Date.now()}`,
+      day: next.day,
+      category: 'PARTY',
+      headline: `${party.shortName} Appoints ${pol.fullName} as ${newPosition} — Discontent Ends!`,
+      summary: `Previously disappointed over ticket decisions, ${pol.fullName} thanked Party President and pledged full loyalty as ${newPosition}. (Fictional)`,
+      isFictionalDisclaimer: true,
+    });
+
+    pushSocialPost(next, {
+      authorName: pol.fullName,
+      handle: `@${pol.fullName.replace(/\s+/g, '')}`,
+      authorType: 'player_party',
+      partyId: next.playerPartyId,
+      content: `Grateful to our Party President for trusting me as ${newPosition} of ${party.shortName}! Even without an election ticket, organizational service to Maharashtra comes first. Happy and united!`,
+      hashtags: [`#${party.shortName}United`, `#${newPosition.replace(/\s+/g, '')}`],
+      sentiment: 'positive',
+    });
+  }
+
+  return {
+    nextState: next,
+    sentThankYou,
+    summary: sentThankYou
+      ? `Appointed ${pol.fullName} as ${newPosition}! They sent you a thank-you message in Candidate Messages.`
+      : `Appointed ${pol.fullName} as ${newPosition}.`,
+  };
+}
+
 export function resolveCandidateGrievance(
   state: GameState,
   messageId: string,
@@ -2795,6 +3363,14 @@ export function resolveCandidateGrievance(
   const playerParty = next.parties[next.playerPartyId];
   if (!opt || !pol) {
     return { nextState: state, agreed: false, summary: 'Candidate record not found.' };
+  }
+
+  if (msg.messageType === 'appreciation' || optionId === 'opt_acknowledge_thanks') {
+    pol.loyalty = Math.min(100, pol.loyalty + opt.loyaltyDelta);
+    playerParty.publicTrust = Math.min(99, Number((playerParty.publicTrust + opt.trustDelta).toFixed(1)));
+    msg.status = 'resolved_stayed';
+    msg.resolutionSummary = `Acknowledged ${pol.fullName}'s appreciation message as ${msg.grantedPost || pol.position}.`;
+    return { nextState: next, agreed: true, summary: msg.resolutionSummary };
   }
 
   if (opt.costCr > 0 && playerParty.treasuryCr < opt.costCr) {
@@ -3284,6 +3860,8 @@ export function executePartySplit(next: GameState, customTriggerReason?: string)
     if (pol.id === rebelChief.id) {
       pol.position = 'Party President';
     }
+    // Keep exact same politicianName in MLA/MP/BMC Winners Directory under the new split party name!
+    syncWinnerPartyChange(next, pol.id, newPartyId, `Split from ${oldParty.shortName} to ${newPartyName}`);
   }
 
   // Transfer tickets held by defecting candidates directly to the breakaway faction!
@@ -3791,6 +4369,7 @@ export interface SwitchableWinnerCandidate {
   margin: number;
   baseCostCr: number;
   costWithPostCr: number;
+  blockedByAlliance?: boolean;
 }
 
 export function getWinnerPoachCostCr(
@@ -3810,32 +4389,32 @@ export function getSwitchableWinningCandidates(
   state: GameState,
   electionType: ElectionType
 ): SwitchableWinnerCandidate[] {
-  const live = state.liveElection;
-  if (!live || !live.completed || live.electionType !== electionType) return [];
+  const winners = getHouseWinnersDirectory(state, electionType);
+  if (winners.length === 0) return [];
 
   const list: SwitchableWinnerCandidate[] = [];
-  for (const cState of Object.values(live.constituencies)) {
-    const winPartyId = cState.declaredWinnerPartyId;
+  for (const w of winners) {
+    const winPartyId = w.currentPartyId;
     if (!winPartyId || winPartyId === state.playerPartyId) continue;
 
-    const winnerRec = cState.candidates[0];
-    if (!winnerRec) continue;
-
     const currentParty = state.parties[winPartyId];
-    const pol = state.politicians[winnerRec.candidateId];
+    const pol = state.politicians[w.politicianId];
     if (!currentParty || !pol) continue;
+
+    const allianceCheck = isPartyAlliedAntiPoaching(state, winPartyId);
 
     list.push({
       electionType,
-      constituencyId: cState.constituencyId,
-      constituencyName: cState.name,
-      district: cState.district,
-      region: cState.region,
+      constituencyId: w.constituencyId,
+      constituencyName: w.constituencyName,
+      district: w.district,
+      region: w.region,
       politician: pol,
       currentParty,
-      margin: cState.margin,
+      margin: w.margin,
       baseCostCr: getWinnerPoachCostCr(pol, winPartyId, false),
       costWithPostCr: getWinnerPoachCostCr(pol, winPartyId, true),
+      blockedByAlliance: allianceCheck.blocked,
     });
   }
 
@@ -3843,6 +4422,9 @@ export function getSwitchableWinningCandidates(
     const aInd = a.currentParty.id === 'ind' ? 0 : 1;
     const bInd = b.currentParty.id === 'ind' ? 0 : 1;
     if (aInd !== bInd) return aInd - bInd;
+    if (Boolean(a.blockedByAlliance) !== Boolean(b.blockedByAlliance)) {
+      return a.blockedByAlliance ? 1 : -1;
+    }
     return a.baseCostCr - b.baseCostCr;
   });
 }
@@ -3854,32 +4436,42 @@ export function poachWinningCandidate(
   promiseCabinetPost: boolean
 ): { nextState: GameState; summary: string; error?: string } {
   const next = structuredClone(state);
+  const winners = getHouseWinnersDirectory(next, electionType);
+  const winnerEntry = winners.find((w) => w.constituencyId === constituencyId);
   const live = next.liveElection;
-  if (!live || !live.completed || live.electionType !== electionType) {
+  const cState = live && live.completed && live.electionType === electionType ? live.constituencies[constituencyId] : undefined;
+  const fromPartyId = winnerEntry?.currentPartyId || cState?.declaredWinnerPartyId;
+  const playerParty = next.parties[next.playerPartyId];
+
+  if (!fromPartyId || !playerParty) {
     return {
       nextState: state,
       summary: '',
-      error: 'Complete 20-round election counting first before acquiring winning candidates.',
+      error: 'Complete 20-round election counting for this house first before acquiring winning candidates.',
+    };
+  }
+  if (fromPartyId === next.playerPartyId) {
+    return { nextState: state, summary: '', error: `${winnerEntry?.politicianName || 'Representative'} is already in your party!` };
+  }
+
+  // Enforce Strong Alliance Anti-Poaching Pact
+  const antiPoach = isPartyAlliedAntiPoaching(next, fromPartyId);
+  if (antiPoach.blocked) {
+    return {
+      nextState: state,
+      summary: '',
+      error: `Alliance Anti-Poaching Rule: ${next.parties[fromPartyId]?.shortName} is bound under "${antiPoach.alliance?.name}". Break the alliance first to poach their elected members.`,
     };
   }
 
-  const cState = live.constituencies[constituencyId];
-  const winnerRec = cState?.candidates[0];
-  const fromPartyId = cState?.declaredWinnerPartyId;
-  const playerParty = next.parties[next.playerPartyId];
-
-  if (!cState || !winnerRec || !fromPartyId || !playerParty) {
-    return { nextState: state, summary: '', error: 'Winner record not found.' };
-  }
-  if (fromPartyId === next.playerPartyId) {
-    return { nextState: state, summary: '', error: `${winnerRec.candidateName} is already in your party!` };
-  }
-
-  const pol = next.politicians[winnerRec.candidateId];
+  const polId = winnerEntry?.politicianId || cState?.candidates[0]?.candidateId;
+  const pol = polId ? next.politicians[polId] : undefined;
   if (!pol) {
     return { nextState: state, summary: '', error: 'Politician record missing.' };
   }
 
+  const constName = winnerEntry?.constituencyName || cState?.name || 'Constituency';
+  const constDistrict = winnerEntry?.district || cState?.district || pol.district;
   const costCr = getWinnerPoachCostCr(pol, fromPartyId, promiseCabinetPost);
   if (playerParty.treasuryCr < costCr) {
     return {
@@ -3892,32 +4484,14 @@ export function poachWinningCandidate(
   const oldPartyShort = next.parties[fromPartyId]?.shortName || fromPartyId;
   playerParty.treasuryCr = Number((playerParty.treasuryCr - costCr).toFixed(1));
 
-  // Switch politician & official winner party
+  // Switch politician & keep exact same name in houseWinners + liveElection + history
   pol.partyId = next.playerPartyId;
   pol.loyalty = promiseCabinetPost ? 74 : 62;
   pol.relationshipWithPlayer = Math.min(100, Math.max(40, pol.relationshipWithPlayer + 25));
   pol.status = 'active';
-  pol.bio = `Won ${cState.name} (${oldPartyShort}) and crossed floor to join ${playerParty.shortName}.`;
+  pol.bio = `Won ${constName} (${oldPartyShort}) and joined ${playerParty.shortName}.`;
 
-  winnerRec.partyId = next.playerPartyId;
-  cState.declaredWinnerPartyId = next.playerPartyId;
-  cState.leadingPartyId = next.playerPartyId;
-
-  // Recompute seat tally cleanly
-  if (live.seatTally[fromPartyId]) {
-    live.seatTally[fromPartyId].won = Math.max(0, live.seatTally[fromPartyId].won - 1);
-  }
-  if (!live.seatTally[next.playerPartyId]) {
-    live.seatTally[next.playerPartyId] = { leading: 0, won: 0 };
-  }
-  live.seatTally[next.playerPartyId].won += 1;
-
-  // Keep latest matching ElectionHistoryEntry synchronized
-  const histMatch = next.electionHistory.find((h) => h.electionType === electionType);
-  if (histMatch) {
-    histMatch.seatResults[fromPartyId] = Math.max(0, (histMatch.seatResults[fromPartyId] || 1) - 1);
-    histMatch.seatResults[next.playerPartyId] = (histMatch.seatResults[next.playerPartyId] || 0) + 1;
-  }
+  syncWinnerPartyChange(next, pol.id, next.playerPartyId, `Switched from ${oldPartyShort} to ${playerParty.shortName}`);
 
   next.tickets[electionType][constituencyId] = pol.id;
   if (!next.allPartyTickets[electionType][constituencyId]) {
@@ -3925,10 +4499,13 @@ export function poachWinningCandidate(
   }
   next.allPartyTickets[electionType][constituencyId][next.playerPartyId] = pol.id;
 
-  const newTotal = live.seatTally[next.playerPartyId].won;
-  live.lastLeadChangeHeadline = `BREAKING SWITCH: Winning ${
-    electionType === 'bmc' ? 'Corporator' : electionType === 'lok_sabha' ? 'MP' : 'MLA'
-  } ${pol.fullName} (${cState.name}) joins ${playerParty.shortName}! Tally now ${newTotal}.`;
+  const updatedTally = getLatestElectionSeatTally(next, electionType);
+  const newTotal = updatedTally[next.playerPartyId] || 0;
+  if (live && live.completed && live.electionType === electionType) {
+    live.lastLeadChangeHeadline = `BREAKING SWITCH: Winning ${
+      electionType === 'bmc' ? 'Corporator' : electionType === 'lok_sabha' ? 'MP' : 'MLA'
+    } ${pol.fullName} (${constName}) joins ${playerParty.shortName}! Tally now ${newTotal}.`;
+  }
 
   // Trust cost & public reaction
   const trustPenalty = fromPartyId === 'ind' ? 0.6 : 1.8;
@@ -3939,7 +4516,7 @@ export function poachWinningCandidate(
     day: next.day,
     electionType,
     constituencyId,
-    constituencyName: cState.name,
+    constituencyName: constName,
     politicianId: pol.id,
     politicianName: pol.fullName,
     fromPartyId,
@@ -3956,7 +4533,7 @@ export function poachWinningCandidate(
     headline: `Political Switch: Winning ${
       electionType === 'bmc' ? 'Corporator' : electionType === 'lok_sabha' ? 'MP' : 'MLA'
     } ${pol.fullName} Joins ${playerParty.shortName}`,
-    summary: `Representing ${cState.name} (${cState.district}), ${pol.fullName} switches from ${oldPartyShort} for ₹${costCr} Cr ${
+    summary: `Representing ${constName} (${constDistrict}), ${pol.fullName} switches from ${oldPartyShort} for ₹${costCr} Cr ${
       promiseCabinetPost ? 'with a ministerial assurance' : 'mobilization deal'
     }. ${playerParty.shortName} tally rises to ${newTotal}. (Fictional Simulation)`,
     isFictionalDisclaimer: true,
@@ -3966,7 +4543,7 @@ export function poachWinningCandidate(
     authorName: 'Maharashtra Assembly Desk',
     handle: '@MHFloorWatch',
     authorType: 'journalist',
-    content: `Number game heats up! ${pol.fullName} (winner of ${cState.name}) leaves ${oldPartyShort} and joins ${playerParty.shortName}. ${playerParty.shortName} strength climbs to ${newTotal}!`,
+    content: `Number game heats up! ${pol.fullName} (winner of ${constName}) leaves ${oldPartyShort} and joins ${playerParty.shortName}. ${playerParty.shortName} strength climbs to ${newTotal}!`,
     hashtags: ['#NumberGame', '#MaharashtraPolitics', `#${playerParty.shortName}`],
     sentiment: 'neutral',
   });
@@ -3997,7 +4574,259 @@ export function poachWinningCandidate(
 
   return {
     nextState: next,
-    summary: `${pol.fullName} (${cState.name}) joined ${playerParty.shortName} for ₹${costCr} Cr! Your tally is now ${newTotal} seats.`,
+    summary: `${pol.fullName} (${constName}) joined ${playerParty.shortName} for ₹${costCr} Cr! Your tally is now ${newTotal} seats.`,
+  };
+}
+
+// ==================================================
+// CROSS-PARTY MEGA OFFER TO ANY RIVAL LEADER (+ LOYAL MPs / MLAs)
+// ==================================================
+
+export interface RivalOfferPreview {
+  target: Politician;
+  party: Party;
+  blockedByAlliance: boolean;
+  allianceName?: string;
+  entourageIds: string[];
+  mlaCount: number;
+  mpCount: number;
+  corporatorCount: number;
+  recommendedFundsCr: number;
+}
+
+export function previewRivalLeaderOffer(
+  state: GameState,
+  targetPoliticianId: string,
+  extraStrength = 0
+): RivalOfferPreview | null {
+  const target = state.politicians[targetPoliticianId];
+  if (!target || target.partyId === state.playerPartyId || target.partyId === 'ind') return null;
+  const party = state.parties[target.partyId];
+  if (!party) return null;
+
+  const allianceCheck = isPartyAlliedAntiPoaching(state, target.partyId);
+
+  const sittingMlaIds = new Set(
+    (state.houseWinners?.vidhan_sabha || [])
+      .filter((w) => w.currentPartyId === target.partyId)
+      .map((w) => w.politicianId)
+  );
+  const sittingMpIds = new Set(
+    (state.houseWinners?.lok_sabha || [])
+      .filter((w) => w.currentPartyId === target.partyId)
+      .map((w) => w.politicianId)
+  );
+  const sittingCorpIds = new Set([
+    ...(state.houseWinners?.bmc || []),
+    ...(state.houseWinners?.municipal_corp || []),
+    ...(state.houseWinners?.municipal_council || []),
+  ]
+    .filter((w) => w.currentPartyId === target.partyId)
+    .map((w) => w.politicianId));
+
+  // Gather loyal bloc (prioritize sitting MPs & MLAs from the same party/district so they cross over together)
+  const colleagues = Object.values(state.politicians)
+    .filter(
+      (p) =>
+        p.partyId === target.partyId &&
+        p.id !== target.id &&
+        p.status === 'active'
+    )
+    .sort((a, b) => {
+      const aElected = sittingMpIds.has(a.id) || sittingMlaIds.has(a.id) ? 1 : 0;
+      const bElected = sittingMpIds.has(b.id) || sittingMlaIds.has(b.id) ? 1 : 0;
+      if (aElected !== bElected) return bElected - aElected;
+      const aDist = a.district === target.district ? 1 : 0;
+      const bDist = b.district === target.district ? 1 : 0;
+      if (aDist !== bDist) return bDist - aDist;
+      return b.popularity - a.popularity;
+    });
+
+  const baseBlocSize = Math.min(
+    colleagues.length,
+    Math.max(1, Math.floor((target.leadership + target.popularity) / 48) + extraStrength)
+  );
+  const entourageIds = [target.id, ...colleagues.slice(0, baseBlocSize).map((c) => c.id)];
+
+  let mlaCount = 0;
+  let mpCount = 0;
+  let corporatorCount = 0;
+  for (const id of entourageIds) {
+    if (sittingMlaIds.has(id)) mlaCount += 1;
+    if (sittingMpIds.has(id)) mpCount += 1;
+    if (sittingCorpIds.has(id)) corporatorCount += 1;
+  }
+
+  const recommendedFundsCr = Number(
+    Math.max(4, Math.min(28, 3.5 + entourageIds.length * 1.8 + (mlaCount + mpCount) * 2.2)).toFixed(1)
+  );
+
+  return {
+    target,
+    party,
+    blockedByAlliance: allianceCheck.blocked,
+    allianceName: allianceCheck.alliance?.name,
+    entourageIds,
+    mlaCount,
+    mpCount,
+    corporatorCount,
+    recommendedFundsCr,
+  };
+}
+
+export function offerRivalLeaderToJoin(
+  state: GameState,
+  params: {
+    targetPoliticianId: string;
+    offeredFundsCr: number;
+    offeredPosition: PartyPosition;
+    promiseCabinetPost: boolean;
+  }
+): {
+  nextState: GameState;
+  accepted: boolean;
+  joinedCount: number;
+  flippedSeats: { mla: number; mp: number; corporator: number };
+  summary: string;
+  error?: string;
+} {
+  const next = structuredClone(state);
+  const pol = next.politicians[params.targetPoliticianId];
+  const playerParty = next.parties[next.playerPartyId];
+  if (!pol || !playerParty) {
+    return {
+      nextState: state,
+      accepted: false,
+      joinedCount: 0,
+      flippedSeats: { mla: 0, mp: 0, corporator: 0 },
+      summary: '',
+      error: 'Politician record not found.',
+    };
+  }
+  if (pol.partyId === next.playerPartyId) {
+    return {
+      nextState: state,
+      accepted: false,
+      joinedCount: 0,
+      flippedSeats: { mla: 0, mp: 0, corporator: 0 },
+      summary: '',
+      error: `${pol.fullName} is already in ${playerParty.shortName}.`,
+    };
+  }
+
+  const antiPoach = isPartyAlliedAntiPoaching(next, pol.partyId);
+  if (antiPoach.blocked) {
+    return {
+      nextState: state,
+      accepted: false,
+      joinedCount: 0,
+      flippedSeats: { mla: 0, mp: 0, corporator: 0 },
+      summary: '',
+      error: `Alliance Anti-Poaching Rule: Cannot poach ${pol.fullName} or their MPs/MLAs from coalition ally ${next.parties[pol.partyId]?.shortName} ("${antiPoach.alliance?.name}"). Dissolve the alliance first.`,
+    };
+  }
+
+  if (playerParty.treasuryCr < params.offeredFundsCr) {
+    return {
+      nextState: state,
+      accepted: false,
+      joinedCount: 0,
+      flippedSeats: { mla: 0, mp: 0, corporator: 0 },
+      summary: '',
+      error: `Insufficient Party Treasury (needs ₹${params.offeredFundsCr} Cr).`,
+    };
+  }
+
+  const isBigPost = BIG_PARTY_POSTS.includes(params.offeredPosition);
+  const extraStrength = (isBigPost ? 1 : 0) + (params.promiseCabinetPost ? 2 : 0) + (params.offeredFundsCr >= 12 ? 1 : 0);
+  const preview = previewRivalLeaderOffer(next, pol.id, extraStrength);
+  const oldPartyId = pol.partyId;
+  const oldPartyShort = next.parties[oldPartyId]?.shortName || oldPartyId;
+
+  // Evaluate offer acceptance
+  const offerScore =
+    params.offeredFundsCr * 3.8 +
+    (isBigPost ? 22 : 8) +
+    (params.promiseCabinetPost ? 24 : 0) +
+    (100 - pol.loyalty) * 0.65;
+  const accepted = offerScore >= 48;
+
+  if (!accepted) {
+    pol.relationshipWithPlayer = Math.max(-100, pol.relationshipWithPlayer - 8);
+    return {
+      nextState: next,
+      accepted: false,
+      joinedCount: 0,
+      flippedSeats: { mla: 0, mp: 0, corporator: 0 },
+      summary: `${pol.fullName} (${oldPartyShort}) declined your offer — raise funds or promise a bigger Party Post / Cabinet berth!`,
+    };
+  }
+
+  playerParty.treasuryCr = Number((playerParty.treasuryCr - params.offeredFundsCr).toFixed(1));
+  const joinIds = preview?.entourageIds || [pol.id];
+  const totalFlipped = { mla: 0, mp: 0, corporator: 0 };
+
+  joinIds.forEach((id, idx) => {
+    const member = next.politicians[id];
+    if (!member) return;
+    member.partyId = next.playerPartyId;
+    member.status = 'active';
+    member.loyalty = idx === 0 ? 78 : 70;
+    member.relationshipWithPlayer = idx === 0 ? 78 : 66;
+    if (idx === 0) {
+      member.position = params.offeredPosition;
+    }
+    const f = syncWinnerPartyChange(
+      next,
+      member.id,
+      next.playerPartyId,
+      `Joined ${playerParty.shortName} with ${pol.fullName} from ${oldPartyShort}`
+    );
+    totalFlipped.mla += f.mla;
+    totalFlipped.mp += f.mp;
+    totalFlipped.corporator += f.corporator;
+
+    for (const c of next.constituencies.vidhan_sabha) {
+      if (c.district === member.district) {
+        c.partyStrengths[next.playerPartyId] = (c.partyStrengths[next.playerPartyId] || 15) + 2.5;
+      }
+    }
+  });
+
+  const seatTxtParts: string[] = [];
+  if (totalFlipped.mp > 0) seatTxtParts.push(`${totalFlipped.mp} MP${totalFlipped.mp > 1 ? 's' : ''}`);
+  if (totalFlipped.mla > 0) seatTxtParts.push(`${totalFlipped.mla} MLA${totalFlipped.mla > 1 ? 's' : ''}`);
+  if (totalFlipped.corporator > 0) seatTxtParts.push(`${totalFlipped.corporator} Corporator${totalFlipped.corporator > 1 ? 's' : ''}`);
+  const seatsPhrase = seatTxtParts.length > 0 ? ` (bringing ${seatTxtParts.join(', ')} seats!)` : '';
+
+  playerParty.publicTrust = Math.max(10, Number((playerParty.publicTrust - 1.2).toFixed(1)));
+  playerParty.workersCount += joinIds.length * 450;
+
+  next.news.unshift({
+    id: `news_crossjoin_${Date.now()}`,
+    day: next.day,
+    category: 'BREAKING',
+    headline: `MEGA INDUCTION: ${pol.fullName} + ${Math.max(0, joinIds.length - 1)} Colleagues Quit ${oldPartyShort}, Join ${playerParty.shortName}!`,
+    summary: `Offered ${params.offeredPosition}${params.promiseCabinetPost ? ' & Ministerial berth' : ''} (₹${params.offeredFundsCr} Cr), ${pol.fullName} crossed over with loyal leaders${seatsPhrase}. (Fictional)`,
+    isFictionalDisclaimer: true,
+  });
+
+  pushSocialPost(next, {
+    authorName: pol.fullName,
+    handle: `@${pol.fullName.replace(/\s+/g, '')}`,
+    authorType: 'player_party',
+    partyId: next.playerPartyId,
+    content: `Joining ${playerParty.shortName} today as ${params.offeredPosition} along with ${Math.max(0, joinIds.length - 1)} colleagues from ${oldPartyShort}! Ready to deliver development across ${pol.district} and Maharashtra!`,
+    hashtags: [`#${playerParty.shortName}`, '#MaharashtraPolitics', '#MegaInduction'],
+    sentiment: 'positive',
+  });
+
+  return {
+    nextState: next,
+    accepted: true,
+    joinedCount: joinIds.length,
+    flippedSeats: totalFlipped,
+    summary: `${pol.fullName} accepted ${params.offeredPosition} & brought ${Math.max(0, joinIds.length - 1)} colleagues from ${oldPartyShort} into ${playerParty.shortName}${seatsPhrase}!`,
   };
 }
 

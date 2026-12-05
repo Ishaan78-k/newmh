@@ -51,9 +51,13 @@ export type PartySymbolId =
 export type PartyPosition =
   | 'Party President'
   | 'State President'
+  | 'State Vice President'
+  | 'Chief Spokesperson'
+  | 'General Secretary'
+  | 'Campaign Chief'
+  | 'Legislative Whip'
   | 'District President'
   | 'City President'
-  | 'General Secretary'
   | 'Youth Wing Leader'
   | 'Spokesperson'
   | 'MLA'
@@ -118,6 +122,8 @@ export interface Politician {
   defectionProbability?: number; // 0 - 100
   houseRole?: 'MLA' | 'MP' | 'Corporator';
   demandsMinistry?: string;
+  deniedTicketAtDay?: number;
+  deniedTicketConstituency?: string;
 }
 
 export type CivicIssue =
@@ -163,6 +169,13 @@ export interface AllianceAgreement {
   postElectionTerms: string;
   stability: number; // 0 - 100
   active: boolean;
+  cohesion?: number; // 0 - 100 strong coalition cohesion
+  breachesCount?: number; // Number of alliance dharma / quota breaches
+  antiPoachingPact?: boolean; // Strictly forbids poaching/recruiting each other's leaders or winners
+  seatDisciplineStrict?: boolean; // Enforces no rebels or undercutters on partner seats
+  jointManifestoLocked?: boolean;
+  promisedPostHonored?: boolean;
+  lastRuleEvent?: string;
 }
 
 export interface AllianceNegotiationState {
@@ -611,6 +624,9 @@ export interface CandidateGrievanceMessage {
   messageText: string;
   triggerReason: string;
   status: 'unread' | 'resolved_stayed' | 'rejected_defected';
+  messageType?: 'grievance' | 'appreciation';
+  grantedPost?: PartyPosition;
+  deniedTicketConstituency?: string;
   resolutionSummary?: string;
   defectedToPartyId?: string;
   options: CandidateSolutionOption[];
@@ -699,6 +715,26 @@ export interface PoachedWinnerRecord {
   toPartyId: string;
   costCr: number;
   promisedCabinetPost: boolean;
+}
+
+export interface HouseWinnerRecord {
+  constituencyId: string;
+  constituencyName: string;
+  district: string;
+  region: MaharashtraRegion;
+  electionType: ElectionType;
+  houseRole: 'MLA' | 'MP' | 'Corporator';
+  politicianId: string;
+  politicianName: string;
+  originalPartyId: string;
+  currentPartyId: string;
+  votes: number;
+  votePct: number;
+  margin: number;
+  electedDay: number;
+  electedYear: number;
+  switchedOrSplitAtDay?: number;
+  statusNote?: string;
 }
 
 export type LoanPackageId = 'coop_campaign' | 'maharashtra_bond' | 'mega_credit';
@@ -827,6 +863,7 @@ export interface GameState {
   visitingLeader: VisitingLeaderState | null;
   infrastructureProjects: InfrastructureProject[];
   poachedWinners: PoachedWinnerRecord[];
+  houseWinners?: Partial<Record<ElectionType, HouseWinnerRecord[]>>;
   loans: PartyLoan[];
   internalVoteHistory: InternalPositionVoteResult[];
   worldZone: WorldZone;
