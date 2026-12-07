@@ -15,24 +15,34 @@ import {
   createHumanCharacter,
   HumanActionMode,
   HumanRig,
+  setCharacterArmed,
   setPoliceRiotGear,
 } from './characters';
 import {
   createAsphaltTexture,
+  createBestBusSignTexture,
   createContactShadowTexture,
   createKhadiLinenTexture,
   createPartyBannerTexture,
   createPavementTexture,
   createPoliceUniformTexture,
+  createPressVanLiveryTexture,
 } from './textures';
 import {
   animateVehicleRig,
   applyVehicleDamageState,
+  createMumbaiHelicopter,
   createMumbaiPoliceThar,
+  createMumbaiSeaVessel,
+  createMumbaiTrafficVehicle,
   createSpecialEmergencyVehicle,
   createVehicleAssetPack,
+  createVipGarageVehicle,
+  HelicopterRig,
+  SeaVesselRig,
   setSpecialRearDoorsOpen,
   setVehicleDoorsOpen,
+  TrafficVehicleKind,
   VehicleRig,
 } from './vehicles';
 import {
@@ -45,6 +55,8 @@ import {
   InteractiveTargetInfo,
   ProtestLocationId,
   SecurityTelemetryState,
+  TimeOfDayMode,
+  VipVehicleType,
   WorldMapSnapshot,
   WorldZone,
 } from '../types/game';
@@ -136,10 +148,31 @@ interface CivilianPedestrianActor {
   knockedDownTimer: number;
 }
 
+interface TrafficVehicleActor {
+  rig: VehicleRig;
+  kind: TrafficVehicleKind;
+  position: THREE.Vector3;
+  waypoints: THREE.Vector3[];
+  waypointIdx: number;
+  yaw: number;
+  cruiseSpeed: number;
+  currentSpeed: number;
+  steer: number;
+}
+
 export interface WorldCallbacks {
   onNearestTargetChange: (target: InteractiveTargetInfo | null) => void;
   onTriggerInteraction: (target: InteractiveTargetInfo) => void;
   onVehicleStateChange?: (inVehicle: boolean, convoyActive: boolean, transitionMode?: 'entering' | 'exiting' | null) => void;
+  onFleetStateChange?: (info: {
+    vipVehicleType: VipVehicleType;
+    timeOfDay: TimeOfDayMode;
+    sirenActive: boolean;
+    roadshowActive: boolean;
+    aerialCamActive: boolean;
+  }) => void;
+  onHornTriggered?: (heavy: boolean) => void;
+  onRoadshowMilestone?: (landmarkLabel: string) => void;
   onProtestDispersed?: () => void;
   onCriminalOffense?: (
     offenseType: CriminalOffenseType,
@@ -158,6 +191,15 @@ export interface WorldCallbacks {
       stageLabel: string;
     } | null
   ) => void;
+  onVehicleCrash?: (heavy: boolean) => void;
+  onWeaponStateChange?: (armed: boolean) => void;
+  onWeaponFired?: (info: {
+    by: 'player' | 'police' | 'military';
+    hitCivilian: boolean;
+    hitNpcName?: string;
+    suppressedProtesters: number;
+    location: ProtestLocationId;
+  }) => void;
   onWebGLContextError: (msg: string) => void;
 }
 
@@ -172,6 +214,118 @@ const _targetPos = new THREE.Vector3();
 const _deltaVec = new THREE.Vector3();
 const _doorPos = new THREE.Vector3();
 const _arrestCamAnchor = new THREE.Vector3(42.8, 0, 41.0);
+const _tmpSepOut = { ax: 0, az: 0, bx: 0, bz: 0, hit: false };
+const _skyDayColor = new THREE.Color('#C7DCF0');
+const _skySunsetColor = new THREE.Color('#F59E6B');
+const _skyNightColor = new THREE.Color('#091326');
+const _sunDayColor = new THREE.Color('#FFF1D6');
+const _sunSunsetColor = new THREE.Color('#FF9E5E');
+const _sunNightColor = new THREE.Color('#60A5FA');
+
+interface VehicleCapsuleExtent {
+  halfLen: number;
+  rad: number;
+}
+
+const VEHICLE_EXTENTS: Record<string, VehicleCapsuleExtent> = {
+  auto_rickshaw: { halfLen: 0.72, rad: 0.72 },
+  kaali_peeli: { halfLen: 1.25, rad: 0.92 },
+  civilian_sedan: { halfLen: 1.25, rad: 0.92 },
+  vip_suv: { halfLen: 1.32, rad: 1.02 },
+  police: { halfLen: 1.32, rad: 1.02 },
+  military: { halfLen: 1.35, rad: 1.04 },
+  vip_flagship: { halfLen: 1.32, rad: 1.02 },
+  cm_limo: { halfLen: 1.65, rad: 1.06 },
+  armored_apc: { halfLen: 1.65, rad: 1.08 },
+  press_van: { halfLen: 1.65, rad: 1.06 },
+  campaign_rath: { halfLen: 2.0, rad: 1.18 },
+  best_bus: { halfLen: 2.0, rad: 1.18 },
+  water_cannon: { halfLen: 2.0, rad: 1.18 },
+  ambulance: { halfLen: 2.0, rad: 1.18 },
+};
+
+function getVehicleExtent(kindOrVariant: string): VehicleCapsuleExtent {
+  return VEHICLE_EXTENTS[kindOrVariant] || VEHICLE_EXTENTS.vip_suv;
+}
+
+function resolveVehicleCapsulePair(
+  ax: number,
+  az: number,
+  ayaw: number,
+  aExt: VehicleCapsuleExtent,
+  bx: number,
+  bz: number,
+  byaw: number,
+  bExt: VehicleCapsuleExtent,
+  weightA: number,
+  weightB: number
+): boolean {
+  let curAx = ax;
+  let curAz = az;
+  let curBx = bx;
+  let curBz = bz;
+
+  // Quick broadphase skip
+  const maxSpan = aExt.halfLen + aExt.rad + bExt.halfLen + bExt.rad + 0.35;
+  const cdx = curAx - curBx;
+  const cdz = curAz - curBz;
+  if (cdx * cdx + cdz * cdz > maxSpan * maxSpan) {
+    _tmpSepOut.ax = curAx;
+    _tmpSepOut.az = curAz;
+    _tmpSepOut.bx = curBx;
+    _tmpSepOut.bz = curBz;
+    _tmpSepOut.hit = false;
+    return false;
+  }
+
+  const afx = Math.sin(ayaw) * aExt.halfLen;
+  const afz = Math.cos(ayaw) * aExt.halfLen;
+  const bfx = Math.sin(byaw) * bExt.halfLen;
+  const bfz = Math.cos(byaw) * bExt.halfLen;
+  const minDist = aExt.rad + bExt.rad;
+  const minDistSq = minDist * minDist;
+  let collided = false;
+
+  for (let sa = -1; sa <= 1; sa += 2) {
+    for (let sb = -1; sb <= 1; sb += 2) {
+      const cax = curAx + afx * sa;
+      const caz = curAz + afz * sa;
+      const cbx = curBx + bfx * sb;
+      const cbz = curBz + bfz * sb;
+      const dx = cax - cbx;
+      const dz = caz - cbz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minDistSq) {
+        collided = true;
+        const dist = Math.sqrt(dSq);
+        let nx = 0;
+        let nz = 1;
+        if (dist > 0.0001) {
+          nx = dx / dist;
+          nz = dz / dist;
+        } else {
+          const cd = Math.hypot(curAx - curBx, curAz - curBz);
+          if (cd > 0.0001) {
+            nx = (curAx - curBx) / cd;
+            nz = (curAz - curBz) / cd;
+          }
+        }
+        const pen = minDist - dist;
+        curAx += nx * pen * weightA;
+        curAz += nz * pen * weightA;
+        curBx -= nx * pen * weightB;
+        curBz -= nz * pen * weightB;
+      }
+    }
+  }
+
+  _tmpSepOut.ax = curAx;
+  _tmpSepOut.az = curAz;
+  _tmpSepOut.bx = curBx;
+  _tmpSepOut.bz = curBz;
+  _tmpSepOut.hit = collided;
+  return collided;
+}
 
 const PROTEST_ANCHORS: Record<ProtestLocationId, THREE.Vector3> = {
   vidhan_bhavan: new THREE.Vector3(-17, 0, -4.8),
@@ -219,9 +373,12 @@ export class MumbaiWorldEngine {
   private infrastructureNodes!: Record<InfrastructureProjectId, InfraNodePair>;
   private metroTrainGroup!: THREE.Group;
   private setCompoundSecurityVisuals!: (residenceClosed: boolean, hqClosed: boolean, cctvActive: boolean) => void;
+  private setNightLightingFactor?: (nightFactor: number) => void;
   private metroCompleted = false;
   private maxAniso = 4;
   private sunLight!: THREE.DirectionalLight;
+  private hemiLight!: THREE.HemisphereLight;
+  private rimLight!: THREE.DirectionalLight;
   private graphicsQuality: GraphicsQuality = 'high';
 
   private currentZone: WorldZone = 'mumbai_city';
@@ -234,7 +391,9 @@ export class MumbaiWorldEngine {
   private playerYaw = Math.PI;
   private npcs: NpcActor[] = [];
 
-  // VIP Flagship Vehicle & 12-Car Mumbai Police Convoy (6 ahead + 6 behind)
+  // VIP Flagship Garage Fleet (4 Switchable Vehicles) & 12-Car Mumbai Police Convoy
+  private vipVehicleType: VipVehicleType = 'vip_suv';
+  private vipVehicles!: Record<VipVehicleType, VehicleRig>;
   private vipVehicle!: VehicleRig;
   private vipPos = new THREE.Vector3(-34, 0, 14);
   private vipYaw = 0;
@@ -249,6 +408,19 @@ export class MumbaiWorldEngine {
   private convoyActive = true; // 12 Police Thars (6 before + 6 after)
   private convoyCars: ConvoyCarState[] = [];
   private parkedPatrolCars: VehicleRig[] = [];
+
+  // Extended Fleet, Mumbai Street Traffic, Arabian Sea Vessels, VIP Helicopter & Atmosphere
+  private timeOfDay: TimeOfDayMode = 'day';
+  private sirenActive = false;
+  private roadshowActive = false;
+  private aerialCamActive = false;
+  private trafficVehicles: TrafficVehicleActor[] = [];
+  private seaVessels: { rig: SeaVesselRig; x: number; zMin: number; zMax: number; z: number; dir: number; speed: number; phase: number }[] = [];
+  private vipHelicopter!: HelicopterRig;
+  private heliPos = new THREE.Vector3(56, 24, 70);
+  private heliYaw = 0;
+  private roadshowVisited = new Map<string, number>();
+  private partyPrimaryColor = '#F97316';
 
   // Breadcrumb trail for smooth rear convoy following
   private trailPositions: THREE.Vector3[] = [];
@@ -335,9 +507,17 @@ export class MumbaiWorldEngine {
   private arrestWarrantMesh!: THREE.Mesh;
   private lastArrestStageSent = '';
 
-  // Player Combat & Accident Cooldown
+  // Player Combat, Firearms & Accident Cooldown
   private playerStrikeTimer = 0;
   private criminalHitCooldown = 0;
+  private vehicleCrashCooldown = 0;
+  private playerArmed = false;
+  private playerFireTimer = 0;
+  private weaponCooldown = 0;
+  private policeFireCooldown = 0;
+  private muzzleFlashLight!: THREE.PointLight;
+  private muzzleFlashLightTimer = 0;
+  private bulletTracers: Array<{ line: THREE.Line; timer: number; mat: THREE.LineBasicMaterial }> = [];
 
   // Shared material cache across characters so 100+ protesters & soldiers compile instantly on mobile GPUs
   private charMatCache: CharacterMaterialCache = createCharacterMaterialCache();
@@ -459,7 +639,7 @@ export class MumbaiWorldEngine {
     this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
 
     const aspect = (this.container.clientWidth || window.innerWidth) / Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(52, aspect, 0.25, 380);
+    this.camera = new THREE.PerspectiveCamera(52, aspect, 0.25, 520);
 
     // Mandatory studio environment map via PMREMGenerator + RoomEnvironment
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -469,6 +649,7 @@ export class MumbaiWorldEngine {
     // Warm/Cool 3-Point Outdoor Lighting Rig (<= 3 shadow casters)
     const hemi = new THREE.HemisphereLight('#BDE0FE', '#6B5B45', 0.88);
     hemi.position.set(0, 60, 0);
+    this.hemiLight = hemi;
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight('#FFF1D6', 1.8);
@@ -477,8 +658,8 @@ export class MumbaiWorldEngine {
     sun.shadow.mapSize.width = 1024;
     sun.shadow.mapSize.height = 1024;
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 210;
-    const d = 72;
+    sun.shadow.camera.far = 240;
+    const d = 82;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
@@ -487,9 +668,11 @@ export class MumbaiWorldEngine {
     sun.shadow.normalBias = 0.02;
     this.sunLight = sun;
     this.scene.add(sun);
+    this.scene.add(sun.target);
 
     const rim = new THREE.DirectionalLight('#93C5FD', 0.45);
     rim.position.set(-50, 30, -45);
+    this.rimLight = rim;
     this.scene.add(rim);
 
     // Procedural Textures
@@ -518,6 +701,7 @@ export class MumbaiWorldEngine {
     this.infrastructureNodes = city.infrastructureNodes;
     this.metroTrainGroup = city.metroTrainGroup;
     this.setCompoundSecurityVisuals = city.setCompoundSecurityVisuals;
+    this.setNightLightingFactor = city.setNightLightingFactor;
     this.scene.add(this.cityGroup);
 
     const hq = buildPartyHqInterior(this.maxAniso, '#F97316', 'MJP');
@@ -574,8 +758,11 @@ export class MumbaiWorldEngine {
     this.playerRig.group.position.copy(this.playerPos);
     this.scene.add(this.playerRig.group);
 
-    // Initialize Player Flagship VIP SUV + 12 Mumbai Police Thar Escort SUVs (6 before + 6 after!)
+    // Initialize Player Flagship VIP Garage Fleet + 12 Mumbai Police Thar Escort SUVs (6 before + 6 after!)
     this.initConvoyAndPatrolVehicles(vehiclePack);
+
+    // Initialize Ambient Mumbai Street Traffic, Harbor Sea Vessels & VIP Helicopter
+    this.initMumbaiTrafficAndSeaAir(vehiclePack);
 
     // Initialize 8-Officer Police Security Escort Squad (Image 2 AAA model)
     this.initPoliceEscortSquad(uniformTex, shadowTex);
@@ -596,7 +783,7 @@ export class MumbaiWorldEngine {
     }
 
     if (!this.isSoftwareGl) {
-      // Temporarily show one representative of each hidden riot/military/medical actor so Three.js pre-compiles shaders upfront
+      // Temporarily show one representative of each hidden riot/military/medical/garage actor so Three.js pre-compiles shaders upfront
       const sampleProtester = this.protesters[0]?.rig.group;
       const sampleRiot = this.riotPolice[0]?.rig.group;
       const sampleSoldier = this.militarySoldiers[0]?.rig.group;
@@ -612,6 +799,9 @@ export class MumbaiWorldEngine {
         sampleWater,
         sampleAmb,
         sampleParamedic,
+        this.vipVehicles.cm_limo.group,
+        this.vipVehicles.campaign_rath.group,
+        this.vipVehicles.armored_apc.group,
       ].filter(Boolean) as THREE.Group[];
       hiddenSamples.forEach((g) => {
         g.visible = true;
@@ -625,22 +815,48 @@ export class MumbaiWorldEngine {
       }
     }
 
+    // Muzzle flash dynamic point light + reusable tracer line pool (zero allocations during combat)
+    this.muzzleFlashLight = new THREE.PointLight('#FDE047', 0, 9, 2);
+    this.scene.add(this.muzzleFlashLight);
+
+    for (let t = 0; t < 10; t++) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(),
+        new THREE.Vector3(0, 0, 1),
+      ]);
+      const mat = new THREE.LineBasicMaterial({ color: '#FEF08A', transparent: true, opacity: 0.92 });
+      const line = new THREE.Line(geo, mat);
+      line.visible = false;
+      line.frustumCulled = false;
+      this.scene.add(line);
+      this.bulletTracers.push({ line, timer: 0, mat });
+    }
+
     this.bindEvents();
     this.startLoop();
   }
 
   private initConvoyAndPatrolVehicles(pack: ReturnType<typeof createVehicleAssetPack>): void {
-    // 1. Player Drivable Flagship VIP SUV (with 4 Police Interior Slots + VIP Executive Seat)
-    this.vipVehicle = createMumbaiPoliceThar(pack, 'vip_flagship', '#F97316', this.isSoftwareGl);
-    this.vipVehicle.group.position.copy(this.vipPos);
-    this.vipVehicle.group.rotation.y = this.vipYaw;
-    this.cityGroup.add(this.vipVehicle.group);
-    this.clickableMeshes.push(this.vipVehicle.group);
+    // 1. Player Drivable 4-Vehicle VIP Garage Fleet (SUV, CM Armored Sedan, Campaign Rath, Z+ APC)
+    this.vipVehicles = {
+      vip_suv: createVipGarageVehicle(pack, 'vip_suv', this.partyPrimaryColor, this.isSoftwareGl),
+      cm_limo: createVipGarageVehicle(pack, 'cm_limo', this.partyPrimaryColor, this.isSoftwareGl),
+      campaign_rath: createVipGarageVehicle(pack, 'campaign_rath', this.partyPrimaryColor, this.isSoftwareGl),
+      armored_apc: createVipGarageVehicle(pack, 'armored_apc', this.partyPrimaryColor, this.isSoftwareGl),
+    };
+    (Object.entries(this.vipVehicles) as [VipVehicleType, VehicleRig][]).forEach(([key, rig]) => {
+      rig.group.position.copy(this.vipPos);
+      rig.group.rotation.y = this.vipYaw;
+      rig.group.visible = key === this.vipVehicleType;
+      this.cityGroup.add(rig.group);
+      this.clickableMeshes.push(rig.group);
+    });
+    this.vipVehicle = this.vipVehicles[this.vipVehicleType];
 
     // 2. 12 Escort Mumbai Police Mahindra Thar SUVs (6 leading ahead + 6 trailing behind = 13-car VIP motorcade!)
     const offsets = [6, 5, 4, 3, 2, 1, -1, -2, -3, -4, -5, -6];
     offsets.forEach((slotOffset) => {
-      const rig = createMumbaiPoliceThar(pack, 'police', '#F97316', this.isSoftwareGl);
+      const rig = createMumbaiPoliceThar(pack, 'police', this.partyPrimaryColor, this.isSoftwareGl);
       const pos = new THREE.Vector3(this.vipPos.x, 0, this.vipPos.z + slotOffset * 6.4);
       rig.group.position.copy(pos);
       this.cityGroup.add(rig.group);
@@ -655,21 +871,157 @@ export class MumbaiWorldEngine {
       });
     });
 
-    // 3. Parked Mumbai Police Thar Patrol SUVs stationed outside BMC, Vidhan Bhavan, Mantralaya & Party HQ
+    // 3. Parked Mumbai Police Thar Patrol SUVs stationed outside Vidhan Bhavan, BMC, Mantralaya, Party HQ & High Court
     const patrolSpots: [number, number, number][] = [
       [-26.5, -10.5, Math.PI * 0.15], // Outside Vidhan Bhavan (Assembly / Parliament)
       [27.5, 18.5, -Math.PI * 0.25], // Outside BMC Headquarters
       [-26.5, 16.5, Math.PI * 0.35], // Outside Mantralaya
       [27.5, -8.0, -Math.PI * 0.3], // Outside Party HQ
+      [11.0, -83.0, Math.PI * 0.2], // Outside Bombay High Court
+      [81.5, -16.5, -Math.PI * 0.5], // Outside BKC Summit Hall
     ];
 
     patrolSpots.forEach(([px, pz, pyaw]) => {
-      const patrol = createMumbaiPoliceThar(pack, 'police', '#F97316', this.isSoftwareGl);
+      const patrol = createMumbaiPoliceThar(pack, 'police', this.partyPrimaryColor, this.isSoftwareGl);
       patrol.group.position.set(px, 0, pz);
       patrol.group.rotation.y = pyaw;
       this.cityGroup.add(patrol.group);
       this.parkedPatrolCars.push(patrol);
     });
+  }
+
+  private initMumbaiTrafficAndSeaAir(pack: ReturnType<typeof createVehicleAssetPack>): void {
+    const bestBusTex = createBestBusSignTexture(this.maxAniso);
+    const pressVanTex = createPressVanLiveryTexture(this.maxAniso);
+
+    const routes: THREE.Vector3[][] = [
+      // 0: Marine Drive & Central Inner Loop
+      [
+        new THREE.Vector3(-32.0, 0, -74.0),
+        new THREE.Vector3(-32.0, 0, 74.0),
+        new THREE.Vector3(-2.0, 0, 74.0),
+        new THREE.Vector3(-2.0, 0, -74.0),
+      ],
+      // 1: Reverse Outer Marine Drive Loop
+      [
+        new THREE.Vector3(2.0, 0, 74.0),
+        new THREE.Vector3(2.0, 0, -74.0),
+        new THREE.Vector3(-36.0, 0, -74.0),
+        new THREE.Vector3(-36.0, 0, 74.0),
+      ],
+      // 2: East Metro Express & BKC Boulevard Loop
+      [
+        new THREE.Vector3(36.0, 0, -74.0),
+        new THREE.Vector3(36.0, 0, 74.0),
+        new THREE.Vector3(72.0, 0, 74.0),
+        new THREE.Vector3(72.0, 0, -74.0),
+      ],
+      // 3: Outer BKC Reverse Loop
+      [
+        new THREE.Vector3(76.0, 0, 74.0),
+        new THREE.Vector3(76.0, 0, -74.0),
+        new THREE.Vector3(40.0, 0, -74.0),
+        new THREE.Vector3(40.0, 0, 74.0),
+      ],
+      // 4: Central East-West Civic Cross Corridor
+      [
+        new THREE.Vector3(-35.0, 0, -35.8),
+        new THREE.Vector3(75.0, 0, -35.8),
+        new THREE.Vector3(75.0, 0, 27.8),
+        new THREE.Vector3(-35.0, 0, 27.8),
+      ],
+    ];
+
+    const trafficSpecs: Array<{
+      kind: TrafficVehicleKind;
+      color: string;
+      routeIdx: number;
+      frac: number;
+      speed: number;
+    }> = [
+      // 5 Iconic Kaali-Peeli Mumbai Taxis
+      { kind: 'kaali_peeli', color: '#111827', routeIdx: 0, frac: 0.08, speed: 9.2 },
+      { kind: 'kaali_peeli', color: '#111827', routeIdx: 1, frac: 0.32, speed: 8.8 },
+      { kind: 'kaali_peeli', color: '#111827', routeIdx: 2, frac: 0.56, speed: 9.4 },
+      { kind: 'kaali_peeli', color: '#111827', routeIdx: 3, frac: 0.78, speed: 9.0 },
+      { kind: 'kaali_peeli', color: '#111827', routeIdx: 4, frac: 0.22, speed: 8.6 },
+      // 5 Classic Mumbai 3-Wheel Auto-Rickshaws
+      { kind: 'auto_rickshaw', color: '#FACC15', routeIdx: 0, frac: 0.48, speed: 7.4 },
+      { kind: 'auto_rickshaw', color: '#FACC15', routeIdx: 1, frac: 0.71, speed: 7.2 },
+      { kind: 'auto_rickshaw', color: '#FACC15', routeIdx: 2, frac: 0.14, speed: 7.6 },
+      { kind: 'auto_rickshaw', color: '#FACC15', routeIdx: 3, frac: 0.42, speed: 7.5 },
+      { kind: 'auto_rickshaw', color: '#FACC15', routeIdx: 4, frac: 0.65, speed: 7.1 },
+      // 3 BEST Red Double-Decker Buses
+      { kind: 'best_bus', color: '#DC2626', routeIdx: 0, frac: 0.28, speed: 7.8 },
+      { kind: 'best_bus', color: '#DC2626', routeIdx: 2, frac: 0.84, speed: 7.6 },
+      { kind: 'best_bus', color: '#DC2626', routeIdx: 4, frac: 0.46, speed: 7.5 },
+      // 2 Marathi News Live OB Press Vans
+      { kind: 'press_van', color: '#F8FAFC', routeIdx: 1, frac: 0.12, speed: 8.5 },
+      { kind: 'press_van', color: '#F8FAFC', routeIdx: 3, frac: 0.62, speed: 8.4 },
+      // 3 Civilian Sedans
+      { kind: 'civilian_sedan', color: '#1D4ED8', routeIdx: 0, frac: 0.85, speed: 9.8 },
+      { kind: 'civilian_sedan', color: '#E2E8F0', routeIdx: 2, frac: 0.38, speed: 10.1 },
+      { kind: 'civilian_sedan', color: '#0F766E', routeIdx: 4, frac: 0.88, speed: 9.4 },
+    ];
+
+    trafficSpecs.forEach((sp) => {
+      const rig = createMumbaiTrafficVehicle(pack, sp.kind, sp.color, bestBusTex, pressVanTex);
+      const waypoints = routes[sp.routeIdx];
+      const seg = Math.floor(sp.frac * waypoints.length) % waypoints.length;
+      const nextSeg = (seg + 1) % waypoints.length;
+      const t = (sp.frac * waypoints.length) % 1;
+      const pos = new THREE.Vector3().lerpVectors(waypoints[seg], waypoints[nextSeg], t);
+      const yaw = Math.atan2(waypoints[nextSeg].x - waypoints[seg].x, waypoints[nextSeg].z - waypoints[seg].z);
+      rig.group.position.copy(pos);
+      rig.group.rotation.y = yaw;
+      this.cityGroup.add(rig.group);
+      this.trafficVehicles.push({
+        rig,
+        kind: sp.kind,
+        position: pos,
+        waypoints,
+        waypointIdx: nextSeg,
+        yaw,
+        cruiseSpeed: sp.speed,
+        currentSpeed: sp.speed,
+        steer: 0,
+      });
+    });
+
+    // 2 Arabian Sea Vessels (Gateway Harbor Ferry + Coast Guard Patrol Boat)
+    const ferryRig = createMumbaiSeaVessel('ferry');
+    ferryRig.group.position.set(-68, -0.1, -30);
+    this.cityGroup.add(ferryRig.group);
+    this.seaVessels.push({
+      rig: ferryRig,
+      x: -68,
+      zMin: -102,
+      zMax: 102,
+      z: -30,
+      dir: 1,
+      speed: 4.8,
+      phase: 0,
+    });
+
+    const guardRig = createMumbaiSeaVessel('coast_guard');
+    guardRig.group.position.set(-96, -0.1, 45);
+    guardRig.group.rotation.y = Math.PI;
+    this.cityGroup.add(guardRig.group);
+    this.seaVessels.push({
+      rig: guardRig,
+      x: -96,
+      zMin: -108,
+      zMax: 108,
+      z: 45,
+      dir: -1,
+      speed: 6.4,
+      phase: 1.7,
+    });
+
+    // 1 Animated State VIP Helicopter orbiting above Mumbai skyline
+    this.vipHelicopter = createMumbaiHelicopter(this.partyPrimaryColor);
+    this.vipHelicopter.group.position.copy(this.heliPos);
+    this.cityGroup.add(this.vipHelicopter.group);
   }
 
   private initPoliceEscortSquad(uniformTex: THREE.Texture, shadowTex: THREE.Texture): void {
@@ -1277,11 +1629,17 @@ export class MumbaiWorldEngine {
   }
 
   public updatePartyBranding(shortName: string, fullName: string, primaryColor: string, secondaryColor: string): void {
+    this.partyPrimaryColor = primaryColor;
     if (this.partyTrimMat) {
       this.partyTrimMat.color.set(primaryColor);
     }
-    if (this.vipVehicle?.flagMat) {
-      this.vipVehicle.flagMat.color.set(primaryColor);
+    if (this.vipVehicles) {
+      (Object.values(this.vipVehicles) as VehicleRig[]).forEach((rig) => {
+        if (rig.flagMat) rig.flagMat.color.set(primaryColor);
+      });
+    }
+    if (this.vipHelicopter?.accentMat) {
+      this.vipHelicopter.accentMat.color.set(primaryColor);
     }
     if (this.playerRig?.scarfMesh) {
       (this.playerRig.scarfMesh.material as THREE.MeshStandardMaterial).color.set(primaryColor);
@@ -1292,6 +1650,139 @@ export class MumbaiWorldEngine {
       this.partyBannerMat.needsUpdate = true;
       oldMap?.dispose();
     }
+  }
+
+  private emitFleetState(): void {
+    this.callbacks.onFleetStateChange?.({
+      vipVehicleType: this.vipVehicleType,
+      timeOfDay: this.timeOfDay,
+      sirenActive: this.sirenActive,
+      roadshowActive: this.roadshowActive,
+      aerialCamActive: this.aerialCamActive,
+    });
+  }
+
+  public setVipVehicleType(variant: VipVehicleType): void {
+    if (this.vipVehicleType === variant || !this.vipVehicles?.[variant]) return;
+    const prevRig = this.vipVehicle;
+    const nextRig = this.vipVehicles[variant];
+
+    if (prevRig) {
+      prevRig.group.visible = false;
+      if (prevRig.seatedVipOccupant) prevRig.seatedVipOccupant.visible = false;
+      prevRig.seatedPoliceOccupants.forEach((occ) => (occ.visible = false));
+    }
+
+    this.vipVehicleType = variant;
+    this.vipVehicle = nextRig;
+    nextRig.group.position.copy(this.vipPos);
+    nextRig.group.rotation.y = this.vipYaw;
+    nextRig.group.visible = true;
+
+    const showInside = this.inVehicle && this.vehiclePhase === 'driving';
+    if (nextRig.seatedVipOccupant) nextRig.seatedVipOccupant.visible = showInside;
+    const policeOut = Boolean(this.activeProtest?.active && this.activeProtest?.surroundCar);
+    nextRig.seatedPoliceOccupants.forEach((occ) => {
+      occ.visible = showInside && !policeOut;
+    });
+
+    this.clickableMeshes = this.clickableMeshes.filter((obj) => obj !== prevRig?.group);
+    if (!this.clickableMeshes.includes(nextRig.group)) {
+      this.clickableMeshes.push(nextRig.group);
+    }
+    this.emitFleetState();
+  }
+
+  public cycleVipVehicle(): VipVehicleType {
+    const order: VipVehicleType[] = ['vip_suv', 'cm_limo', 'campaign_rath', 'armored_apc'];
+    const idx = (order.indexOf(this.vipVehicleType) + 1) % order.length;
+    this.setVipVehicleType(order[idx]);
+    return order[idx];
+  }
+
+  public setTimeOfDay(mode: TimeOfDayMode): void {
+    this.timeOfDay = mode;
+    if (this.currentZone === 'mumbai_city') {
+      this.applyTimeOfDayImmediate(mode);
+    }
+    this.emitFleetState();
+  }
+
+  public cycleTimeOfDay(): TimeOfDayMode {
+    const order: TimeOfDayMode[] = ['day', 'sunset', 'night'];
+    const next = order[(order.indexOf(this.timeOfDay) + 1) % order.length];
+    this.setTimeOfDay(next);
+    return next;
+  }
+
+  private applyTimeOfDayImmediate(mode: TimeOfDayMode): void {
+    if (!this.scene || this.currentZone !== 'mumbai_city') return;
+    if (mode === 'day') {
+      this.scene.background = _skyDayColor.clone();
+      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0044);
+      if (this.sunLight) {
+        this.sunLight.color.copy(_sunDayColor);
+        this.sunLight.intensity = 1.8;
+      }
+      if (this.hemiLight) this.hemiLight.intensity = 0.88;
+      if (this.rimLight) this.rimLight.intensity = 0.45;
+      this.setNightLightingFactor?.(0);
+    } else if (mode === 'sunset') {
+      this.scene.background = _skySunsetColor.clone();
+      this.scene.fog = new THREE.FogExp2('#F59E6B', 0.0052);
+      if (this.sunLight) {
+        this.sunLight.color.copy(_sunSunsetColor);
+        this.sunLight.intensity = 1.45;
+      }
+      if (this.hemiLight) this.hemiLight.intensity = 0.65;
+      if (this.rimLight) this.rimLight.intensity = 0.55;
+      this.setNightLightingFactor?.(0.55);
+    } else {
+      this.scene.background = _skyNightColor.clone();
+      this.scene.fog = new THREE.FogExp2('#091326', 0.0058);
+      if (this.sunLight) {
+        this.sunLight.color.copy(_sunNightColor);
+        this.sunLight.intensity = 0.55;
+      }
+      if (this.hemiLight) this.hemiLight.intensity = 0.42;
+      if (this.rimLight) this.rimLight.intensity = 0.62;
+      this.setNightLightingFactor?.(1.0);
+    }
+  }
+
+  public triggerHorn(): void {
+    const heavy = this.vipVehicleType === 'campaign_rath' || this.vipVehicleType === 'armored_apc';
+    this.callbacks.onHornTriggered?.(heavy);
+  }
+
+  public setSirenActive(active: boolean): void {
+    this.sirenActive = active;
+    this.emitFleetState();
+  }
+
+  public toggleSiren(): boolean {
+    this.setSirenActive(!this.sirenActive);
+    return this.sirenActive;
+  }
+
+  public setRoadshowActive(active: boolean): void {
+    this.roadshowActive = active;
+    this.emitFleetState();
+  }
+
+  public toggleRoadshow(): boolean {
+    this.setRoadshowActive(!this.roadshowActive);
+    return this.roadshowActive;
+  }
+
+  public setAerialCamActive(active: boolean): void {
+    this.aerialCamActive = active;
+    this.emitFleetState();
+  }
+
+  public toggleAerialCam(): boolean {
+    this.setAerialCamActive(!this.aerialCamActive);
+    return this.aerialCamActive;
   }
 
   public setConvoyActive(active: boolean): void {
@@ -1312,6 +1803,10 @@ export class MumbaiWorldEngine {
     }
 
     if (this.vehiclePhase === 'walking') {
+      // Holster firearm automatically before entering VIP vehicle
+      if (this.playerArmed) {
+        this.setPlayerArmed(false);
+      }
       // Begin smooth boarding transition into VIP SUV (player + 4 police officers enter inside!)
       const distToCar = this.playerPos.distanceTo(this.vipPos);
       if (distToCar > 16) {
@@ -1508,8 +2003,7 @@ export class MumbaiWorldEngine {
         this.playerPos.set(18, 0, -5.5);
         this.playerYaw = 0;
       }
-      this.scene.background = new THREE.Color('#C7DCF0');
-      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
+      this.applyTimeOfDayImmediate(this.timeOfDay);
       this.targetCamDist = 14;
       this.camDist = 14;
     }
@@ -1960,6 +2454,11 @@ export class MumbaiWorldEngine {
         milPositions.push({ x: Math.round(ms.position.x * 10) / 10, z: Math.round(ms.position.z * 10) / 10 });
       }
     }
+    const trafficPositions = this.trafficVehicles.map((t) => ({
+      x: Math.round(t.position.x * 10) / 10,
+      z: Math.round(t.position.z * 10) / 10,
+      kind: t.kind,
+    }));
     return {
       vipX: Math.round(this.vipPos.x * 10) / 10,
       vipZ: Math.round(this.vipPos.z * 10) / 10,
@@ -1973,16 +2472,26 @@ export class MumbaiWorldEngine {
       militaryPositions: milPositions,
       protesterPositions: protPositions,
       perimeterRadiusM: this.securityTelemetry?.securityPerimeterM ?? 100,
+      trafficPositions,
+      heliX: Math.round(this.heliPos.x * 10) / 10,
+      heliZ: Math.round(this.heliPos.z * 10) / 10,
+      speedKmh: this.inVehicle ? Math.round(Math.abs(this.vipSpeed) * 3.8) : 0,
+      vipVehicleType: this.vipVehicleType,
+      timeOfDay: this.timeOfDay,
+      sirenActive: this.sirenActive,
+      roadshowActive: this.roadshowActive,
+      aerialCamActive: this.aerialCamActive,
+      playerArmed: this.playerArmed,
     };
   }
 
   public escapeAlternativeRoute(): void {
     if (this.currentZone !== 'mumbai_city') return;
     const altSpots = [
-      new THREE.Vector3(-34, 0, -48),
-      new THREE.Vector3(38, 0, -44),
-      new THREE.Vector3(-34, 0, 46),
-      new THREE.Vector3(38, 0, 32),
+      new THREE.Vector3(-34, 0, -76),
+      new THREE.Vector3(74, 0, -76),
+      new THREE.Vector3(-34, 0, 76),
+      new THREE.Vector3(74, 0, 76),
     ];
     let best = altSpots[0];
     let bestDist = -1;
@@ -2028,8 +2537,7 @@ export class MumbaiWorldEngine {
     if (this.currentZone !== 'mumbai_city') {
       this.setWorldZone('mumbai_city');
     } else {
-      this.scene.background = new THREE.Color('#C7DCF0');
-      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
+      this.applyTimeOfDayImmediate(this.timeOfDay);
     }
     // Keep VIP car safely parked on clear Civic Boulevard road & keep leader seated inside
     const safeCar = this.resolveCollisions(this.vipPos.x, this.vipPos.z, 2.2);
@@ -2074,8 +2582,7 @@ export class MumbaiWorldEngine {
     if (this.currentZone !== 'mumbai_city') {
       this.setWorldZone('mumbai_city');
     } else {
-      this.scene.background = new THREE.Color('#C7DCF0');
-      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
+      this.applyTimeOfDayImmediate(this.timeOfDay);
     }
     const zoneMap: Record<ProtestLocationId, string> = {
       vidhan_bhavan: 'zone_vidhan',
@@ -2174,6 +2681,173 @@ export class MumbaiWorldEngine {
     }
   }
 
+  public setPlayerArmed(armed: boolean): void {
+    const next = armed && this.vehiclePhase === 'walking';
+    if (this.playerArmed === next) return;
+    this.playerArmed = next;
+    setCharacterArmed(this.playerRig, next);
+    if (!next && this.playerRig.muzzleFlash) {
+      this.playerRig.muzzleFlash.visible = false;
+    }
+    this.callbacks.onWeaponStateChange?.(next);
+  }
+
+  public togglePlayerWeapon(): boolean {
+    if (this.paused || this.titlePanMode || this.vehiclePhase !== 'walking') {
+      return this.playerArmed;
+    }
+    this.setPlayerArmed(!this.playerArmed);
+    return this.playerArmed;
+  }
+
+  private spawnBulletTracer(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    color = '#FEF08A'
+  ): void {
+    const slot = this.bulletTracers.find((t) => t.timer <= 0) || this.bulletTracers[0];
+    if (!slot) return;
+    const posAttr = slot.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+    posAttr.setXYZ(0, ax, ay, az);
+    posAttr.setXYZ(1, bx, by, bz);
+    posAttr.needsUpdate = true;
+    slot.mat.color.set(color);
+    slot.mat.opacity = 0.92;
+    slot.timer = 0.095;
+    slot.line.visible = true;
+    if (this.muzzleFlashLight) {
+      this.muzzleFlashLight.position.set(ax, ay + 0.1, az);
+      this.muzzleFlashLight.intensity = 3.2;
+      this.muzzleFlashLightTimer = 0.065;
+    }
+  }
+
+  public firePlayerWeapon(): void {
+    if (
+      this.paused ||
+      this.titlePanMode ||
+      this.currentZone !== 'mumbai_city' ||
+      this.vehiclePhase !== 'walking' ||
+      this.weaponCooldown > 0
+    ) {
+      return;
+    }
+    if (!this.playerArmed) {
+      this.setPlayerArmed(true);
+    }
+
+    this.weaponCooldown = 0.34;
+    this.playerFireTimer = 0.16;
+    if (this.playerRig.muzzleFlash) {
+      this.playerRig.muzzleFlash.visible = true;
+    }
+
+    const fwdX = Math.sin(this.playerYaw);
+    const fwdZ = Math.cos(this.playerYaw);
+    const muzzleX = this.playerPos.x + fwdX * 0.65;
+    const muzzleY = 1.54;
+    const muzzleZ = this.playerPos.z + fwdZ * 0.65;
+
+    let maxRange = 24;
+    let suppressedProtesters = 0;
+    let hitCivilian = false;
+    let hitNpcName: string | undefined;
+
+    // 1. Check active protesters along forward cone
+    if (this.activeProtest?.active) {
+      for (const pr of this.protesters) {
+        if (!pr.rig.group.visible || pr.knockedDownTimer > 0) continue;
+        const dx = pr.position.x - muzzleX;
+        const dz = pr.position.z - muzzleZ;
+        const along = dx * fwdX + dz * fwdZ;
+        if (along > 0.2 && along < maxRange) {
+          const perp = Math.abs(dx * fwdZ - dz * fwdX);
+          if (perp < 1.15) {
+            pr.knockedDownTimer = 4.8;
+            pr.speedNorm = 0;
+            pr.position.x += fwdX * 1.4;
+            pr.position.z += fwdZ * 1.4;
+            suppressedProtesters++;
+            if (along < maxRange) maxRange = along;
+            if (suppressedProtesters >= 2) break;
+          }
+        }
+      }
+    }
+
+    // 2. Check Mumbai pedestrians in forward line of fire
+    for (const ped of this.pedestrians) {
+      if (ped.knockedDownTimer > 0) continue;
+      const dx = ped.position.x - muzzleX;
+      const dz = ped.position.z - muzzleZ;
+      const along = dx * fwdX + dz * fwdZ;
+      if (along > 0.2 && along < maxRange) {
+        const perp = Math.abs(dx * fwdZ - dz * fwdX);
+        if (perp < 0.85) {
+          ped.knockedDownTimer = 6.5;
+          ped.speedNorm = 0;
+          hitCivilian = true;
+          maxRange = along;
+          break;
+        }
+      }
+      // Nearby citizens scatter when gunfire echoes
+      if (dx * dx + dz * dz < 169) {
+        ped.speedNorm = 1.55;
+      }
+    }
+
+    // 3. Check Mumbai political/police NPCs in line of fire
+    for (const npc of this.npcs) {
+      if (npc.zone !== 'mumbai_city') continue;
+      const dx = npc.position.x - muzzleX;
+      const dz = npc.position.z - muzzleZ;
+      const along = dx * fwdX + dz * fwdZ;
+      if (along > 0.2 && along < maxRange) {
+        const perp = Math.abs(dx * fwdZ - dz * fwdX);
+        if (perp < 0.85) {
+          hitNpcName = npc.name;
+          maxRange = along;
+          break;
+        }
+      }
+    }
+
+    // 4. Stop tracer against parked / traffic vehicles
+    for (const tr of this.trafficVehicles) {
+      const dx = tr.position.x - muzzleX;
+      const dz = tr.position.z - muzzleZ;
+      const along = dx * fwdX + dz * fwdZ;
+      if (along > 0.5 && along < maxRange) {
+        const perp = Math.abs(dx * fwdZ - dz * fwdX);
+        if (perp < 1.2) maxRange = along;
+      }
+    }
+
+    this.spawnBulletTracer(
+      muzzleX,
+      muzzleY,
+      muzzleZ,
+      muzzleX + fwdX * maxRange,
+      muzzleY - 0.12,
+      muzzleZ + fwdZ * maxRange,
+      '#FEF08A'
+    );
+
+    const loc = this.getNearestProtestLocation(this.playerPos);
+    this.callbacks.onWeaponFired?.({
+      by: 'player',
+      hitCivilian,
+      hitNpcName,
+      suppressedProtesters,
+      location: loc,
+    });
+  }
+
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
@@ -2211,6 +2885,19 @@ export class MumbaiWorldEngine {
     }
     if (e.code === 'KeyQ' && !e.repeat) {
       this.triggerPlayerFightStrike();
+    }
+    if (e.code === 'KeyX' && !e.repeat) {
+      this.togglePlayerWeapon();
+    }
+    if (e.code === 'KeyV' && !e.repeat) {
+      this.firePlayerWeapon();
+    }
+    if (!this.paused && !this.titlePanMode && !e.repeat) {
+      if (e.code === 'KeyH') this.triggerHorn();
+      if (e.code === 'KeyG') this.cycleVipVehicle();
+      if (e.code === 'KeyL') this.toggleSiren();
+      if (e.code === 'KeyC') this.toggleAerialCam();
+      if (e.code === 'KeyR') this.toggleRoadshow();
     }
   };
 
@@ -2392,8 +3079,8 @@ export class MumbaiWorldEngine {
     let z = nz;
 
     if (this.currentZone === 'mumbai_city') {
-      x = THREE.MathUtils.clamp(x, -41.2, 68);
-      z = THREE.MathUtils.clamp(z, -65, 65);
+      x = THREE.MathUtils.clamp(x, -41.2, 102);
+      z = THREE.MathUtils.clamp(z, -106, 106);
     } else {
       x = THREE.MathUtils.clamp(x, -19.5, 19.5);
       z = THREE.MathUtils.clamp(z, -14.5, 14.8);
@@ -2410,6 +3097,59 @@ export class MumbaiWorldEngine {
         else if (minPen === dxRight) x = c.maxX + r;
         else if (minPen === dzTop) z = c.minZ - r;
         else z = c.maxZ + r;
+      }
+    }
+    return { x, z };
+  }
+
+  private resolveHumanAroundVehicles(nx: number, nz: number, r = 0.55, avoidVip = true): { x: number; z: number } {
+    let x = nx;
+    let z = nz;
+    if (this.currentZone !== 'mumbai_city') return { x, z };
+
+    const pushOutFromVehicle = (vx: number, vz: number, vyaw: number, ext: VehicleCapsuleExtent) => {
+      const fx = Math.sin(vyaw) * ext.halfLen;
+      const fz = Math.cos(vyaw) * ext.halfLen;
+      const minD = ext.rad + r;
+      const minDSq = minD * minD;
+      for (let s = -1; s <= 1; s += 2) {
+        const cx = vx + fx * s;
+        const cz = vz + fz * s;
+        const dx = x - cx;
+        const dz = z - cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDSq) {
+          const d = Math.sqrt(dSq) || 0.001;
+          const pen = minD - d;
+          x += (dx / d) * pen;
+          z += (dz / d) * pen;
+        }
+      }
+    };
+
+    if (avoidVip) {
+      pushOutFromVehicle(this.vipPos.x, this.vipPos.z, this.vipYaw, getVehicleExtent(this.vipVehicleType));
+    }
+    for (const p of this.parkedPatrolCars) {
+      pushOutFromVehicle(p.group.position.x, p.group.position.z, p.group.rotation.y, getVehicleExtent('police'));
+    }
+    for (const tr of this.trafficVehicles) {
+      pushOutFromVehicle(tr.position.x, tr.position.z, tr.yaw, getVehicleExtent(tr.kind));
+    }
+    if (this.convoyActive) {
+      for (const c of this.convoyCars) {
+        pushOutFromVehicle(c.position.x, c.position.z, c.yaw, getVehicleExtent('police'));
+      }
+    }
+    if (this.waterCannonRig?.group.visible) {
+      pushOutFromVehicle(this.waterCannonPos.x, this.waterCannonPos.z, this.waterCannonYaw, getVehicleExtent('water_cannon'));
+    }
+    if (this.ambulanceRig?.group.visible) {
+      pushOutFromVehicle(this.ambulancePos.x, this.ambulancePos.z, this.ambulanceYaw, getVehicleExtent('ambulance'));
+    }
+    for (const mv of this.militaryVehicles) {
+      if (mv.rig.group.visible) {
+        pushOutFromVehicle(mv.position.x, mv.position.z, mv.yaw, getVehicleExtent('military'));
       }
     }
     return { x, z };
@@ -2491,7 +3231,73 @@ export class MumbaiWorldEngine {
 
         car.rig.group.position.copy(car.position);
         car.rig.group.rotation.y = car.yaw;
-        animateVehicleRig(car.rig, car.speed, car.steer, dt, elapsed, isMoving);
+        animateVehicleRig(car.rig, car.speed, car.steer, dt, elapsed, isMoving || this.sirenActive);
+      }
+
+      // Enforce solid separation between convoy SUVs, VIP vehicle, parked patrols, and traffic
+      const convoyExt = getVehicleExtent('police');
+      const vipExt = getVehicleExtent(this.vipVehicleType);
+      for (let i = 0; i < this.convoyCars.length; i++) {
+        const cA = this.convoyCars[i];
+        if (
+          resolveVehicleCapsulePair(
+            cA.position.x,
+            cA.position.z,
+            cA.yaw,
+            convoyExt,
+            this.vipPos.x,
+            this.vipPos.z,
+            this.vipYaw,
+            vipExt,
+            1.0,
+            0.0
+          )
+        ) {
+          cA.position.x = _tmpSepOut.ax;
+          cA.position.z = _tmpSepOut.az;
+        }
+        for (let j = i + 1; j < this.convoyCars.length; j++) {
+          const cB = this.convoyCars[j];
+          if (
+            resolveVehicleCapsulePair(
+              cA.position.x,
+              cA.position.z,
+              cA.yaw,
+              convoyExt,
+              cB.position.x,
+              cB.position.z,
+              cB.yaw,
+              convoyExt,
+              0.5,
+              0.5
+            )
+          ) {
+            cA.position.x = _tmpSepOut.ax;
+            cA.position.z = _tmpSepOut.az;
+            cB.position.x = _tmpSepOut.bx;
+            cB.position.z = _tmpSepOut.bz;
+          }
+        }
+        for (const p of this.parkedPatrolCars) {
+          if (
+            resolveVehicleCapsulePair(
+              cA.position.x,
+              cA.position.z,
+              cA.yaw,
+              convoyExt,
+              p.group.position.x,
+              p.group.position.z,
+              p.group.rotation.y,
+              convoyExt,
+              1.0,
+              0.0
+            )
+          ) {
+            cA.position.x = _tmpSepOut.ax;
+            cA.position.z = _tmpSepOut.az;
+          }
+        }
+        cA.rig.group.position.copy(cA.position);
       }
     } else {
       // Not seated / walking: all 12 escort vehicles remain parked stationary where they stopped!
@@ -2500,7 +3306,7 @@ export class MumbaiWorldEngine {
         car.steer = THREE.MathUtils.damp(car.steer, 0, 12, dt);
         car.rig.group.position.copy(car.position);
         car.rig.group.rotation.y = car.yaw;
-        animateVehicleRig(car.rig, 0, car.steer, dt, elapsed, false);
+        animateVehicleRig(car.rig, 0, car.steer, dt, elapsed, this.sirenActive);
       }
     }
   }
@@ -2508,12 +3314,18 @@ export class MumbaiWorldEngine {
   private updateSecurityEscortSquad(dt: number, elapsed: number): void {
     if (this.currentZone !== 'mumbai_city') return;
 
+    const protestThreat =
+      Boolean(this.activeProtest?.active) &&
+      (this.activeProtest?.responseLevel === 'high' || (this.securityTelemetry?.crowdPressure ?? 100) < 42);
+    const escortArmed = this.playerArmed || protestThreat;
+
     if (this.vehiclePhase === 'entering') {
       // Smooth boarding animation: 4 Police Officers board into the 4 interior VIP SUV seats + 4 board escort SUVs!
       const t = smoothstep01(this.transitionProgress);
       const boardFactor = Math.min(1, t / 0.78);
 
       this.escortSquad.forEach((officer, idx) => {
+        setCharacterArmed(officer.rig, false);
         if (idx < 4) {
           const side = idx % 2 === 0 ? -1.25 : 1.25;
           const foreAft = idx < 2 ? 0.18 : -0.82;
@@ -2569,6 +3381,7 @@ export class MumbaiWorldEngine {
     const ringAnchor = this.vehiclePhase === 'exiting' ? this.enterExitTargetPos : this.playerPos;
     for (const officer of this.escortSquad) {
       if (!officer.rig.group.visible) officer.rig.group.visible = true;
+      setCharacterArmed(officer.rig, escortArmed);
 
       const slotX = ringAnchor.x + Math.cos(officer.angleOffset) * officer.ringRadius;
       const slotZ = ringAnchor.z + Math.sin(officer.angleOffset) * officer.ringRadius;
@@ -2610,7 +3423,7 @@ export class MumbaiWorldEngine {
         elapsed,
         officer.phase,
         dt,
-        officer.speedNorm < 0.08
+        escortArmed ? 'aim_gun' : officer.speedNorm < 0.08 ? 'guard' : false
       );
     }
   }
@@ -2623,17 +3436,27 @@ export class MumbaiWorldEngine {
       this.metroTrainGroup.position.z = Math.sin(elapsed * 0.28) * 46;
     }
 
-    // Idle animations for stationed police guards & political NPCs
+    // Idle animations for stationed police guards & political NPCs (police draw pistols during emergencies)
+    const highAlertGuard =
+      this.playerArmed ||
+      Boolean(this.activeProtest?.active && (this.activeProtest.responseLevel === 'high' || (this.securityTelemetry?.crowdPressure ?? 100) < 42));
     for (const npc of this.npcs) {
       if (npc.zone !== this.currentZone) continue;
-      animateHumanRig(npc.rig, 0, elapsed, npc.phase, dt, npc.guardStance);
+      if (npc.guardStance) {
+        const drawGuardGun = highAlertGuard && (npc.position.distanceToSquared(this.playerPos) < 480 || Boolean(this.activeProtest?.active));
+        setCharacterArmed(npc.rig, drawGuardGun);
+        animateHumanRig(npc.rig, 0, elapsed, npc.phase, dt, drawGuardGun ? 'aim_gun' : 'guard');
+      } else {
+        animateHumanRig(npc.rig, 0, elapsed, npc.phase, dt, false);
+      }
     }
 
     if (this.titlePanMode) {
       const angle = elapsed * 0.14;
-      this.camera.position.set(Math.sin(angle) * 52, 22 + Math.sin(elapsed * 0.25) * 3, Math.cos(angle) * 52);
-      this.camera.lookAt(0, 6, -4);
+      this.camera.position.set(Math.sin(angle) * 62, 24 + Math.sin(elapsed * 0.25) * 3.5, Math.cos(angle) * 62);
+      this.camera.lookAt(14, 6, -4);
       this.updateConvoyAndPatrols(dt, elapsed);
+      this.updateMumbaiTrafficAndSeaAir(dt, elapsed);
       this.updateCivilianPedestrians(dt, elapsed);
       return;
     }
@@ -2646,6 +3469,26 @@ export class MumbaiWorldEngine {
 
     this.playerStrikeTimer = Math.max(0, this.playerStrikeTimer - dt);
     this.criminalHitCooldown = Math.max(0, this.criminalHitCooldown - dt);
+    this.vehicleCrashCooldown = Math.max(0, this.vehicleCrashCooldown - dt);
+    this.playerFireTimer = Math.max(0, this.playerFireTimer - dt);
+    this.weaponCooldown = Math.max(0, this.weaponCooldown - dt);
+    this.policeFireCooldown = Math.max(0, this.policeFireCooldown - dt);
+    if (this.playerRig?.muzzleFlash) {
+      this.playerRig.muzzleFlash.visible = this.playerFireTimer > 0.08;
+    }
+    if (this.muzzleFlashLightTimer > 0) {
+      this.muzzleFlashLightTimer = Math.max(0, this.muzzleFlashLightTimer - dt);
+      if (this.muzzleFlashLightTimer <= 0 && this.muzzleFlashLight) {
+        this.muzzleFlashLight.intensity = 0;
+      }
+    }
+    for (const tr of this.bulletTracers) {
+      if (tr.timer > 0) {
+        tr.timer = Math.max(0, tr.timer - dt);
+        tr.mat.opacity = Math.min(1, tr.timer / 0.095);
+        if (tr.timer <= 0) tr.line.visible = false;
+      }
+    }
 
     if (this.justPressedVehicleToggle) {
       this.justPressedVehicleToggle = false;
@@ -2754,7 +3597,16 @@ export class MumbaiWorldEngine {
         (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0);
       const throttle = carBlockedByCrowd ? 0 : THREE.MathUtils.clamp(kbdThrottle + this.touchMoveY, -1, 1);
       const steerInput = THREE.MathUtils.clamp(kbdSteer - this.touchMoveX, -1, 1);
-      const maxSpeed = this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.touchSprint ? 24 : 16;
+      const variantTopSpeed =
+        this.vipVehicleType === 'cm_limo'
+          ? 28
+          : this.vipVehicleType === 'vip_suv'
+          ? 24
+          : this.vipVehicleType === 'armored_apc'
+          ? 22
+          : 21;
+      const baseCruiseSpeed = Math.round(variantTopSpeed * 0.68);
+      const maxSpeed = this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.touchSprint ? variantTopSpeed : baseCruiseSpeed;
 
       if (carBlockedByCrowd) {
         this.vipSpeed = 0;
@@ -2772,13 +3624,148 @@ export class MumbaiWorldEngine {
         const nextX = this.vipPos.x + Math.sin(this.vipYaw) * this.vipSpeed * dt;
         const nextZ = this.vipPos.z + Math.cos(this.vipYaw) * this.vipSpeed * dt;
         const resolved = this.resolveCollisions(nextX, nextZ, 1.45);
-        this.vipPos.set(resolved.x, 0, resolved.z);
+        let vx = resolved.x;
+        let vz = resolved.z;
+        const vipExt = getVehicleExtent(this.vipVehicleType);
+        let hitOtherCar = false;
+        const crashSpeed = Math.abs(this.vipSpeed);
+
+        // Solid 2-circle collisions against all Mumbai traffic vehicles
+        for (const tr of this.trafficVehicles) {
+          const trExt = getVehicleExtent(tr.kind);
+          if (resolveVehicleCapsulePair(vx, vz, this.vipYaw, vipExt, tr.position.x, tr.position.z, tr.yaw, trExt, 0.72, 0.28)) {
+            vx = _tmpSepOut.ax;
+            vz = _tmpSepOut.az;
+            tr.position.x = _tmpSepOut.bx;
+            tr.position.z = _tmpSepOut.bz;
+            tr.currentSpeed = 0;
+            hitOtherCar = true;
+          }
+        }
+        // Solid collisions against parked police patrol cars
+        const polExt = getVehicleExtent('police');
+        for (const patrol of this.parkedPatrolCars) {
+          if (
+            resolveVehicleCapsulePair(
+              vx,
+              vz,
+              this.vipYaw,
+              vipExt,
+              patrol.group.position.x,
+              patrol.group.position.z,
+              patrol.group.rotation.y,
+              polExt,
+              1.0,
+              0.0
+            )
+          ) {
+            vx = _tmpSepOut.ax;
+            vz = _tmpSepOut.az;
+            hitOtherCar = true;
+          }
+        }
+        // Solid collisions against water cannon, ambulance, military vehicles & visiting car
+        if (this.waterCannonRig?.group.visible) {
+          if (
+            resolveVehicleCapsulePair(
+              vx,
+              vz,
+              this.vipYaw,
+              vipExt,
+              this.waterCannonPos.x,
+              this.waterCannonPos.z,
+              this.waterCannonYaw,
+              getVehicleExtent('water_cannon'),
+              1.0,
+              0.0
+            )
+          ) {
+            vx = _tmpSepOut.ax;
+            vz = _tmpSepOut.az;
+            hitOtherCar = true;
+          }
+        }
+        if (this.ambulanceRig?.group.visible) {
+          if (
+            resolveVehicleCapsulePair(
+              vx,
+              vz,
+              this.vipYaw,
+              vipExt,
+              this.ambulancePos.x,
+              this.ambulancePos.z,
+              this.ambulanceYaw,
+              getVehicleExtent('ambulance'),
+              1.0,
+              0.0
+            )
+          ) {
+            vx = _tmpSepOut.ax;
+            vz = _tmpSepOut.az;
+            hitOtherCar = true;
+          }
+        }
+        for (const mv of this.militaryVehicles) {
+          if (mv.rig.group.visible) {
+            if (
+              resolveVehicleCapsulePair(
+                vx,
+                vz,
+                this.vipYaw,
+                vipExt,
+                mv.position.x,
+                mv.position.z,
+                mv.yaw,
+                getVehicleExtent('military'),
+                1.0,
+                0.0
+              )
+            ) {
+              vx = _tmpSepOut.ax;
+              vz = _tmpSepOut.az;
+              hitOtherCar = true;
+            }
+          }
+        }
+        if (this.visitingLeaderCar?.group.visible) {
+          if (
+            resolveVehicleCapsulePair(
+              vx,
+              vz,
+              this.vipYaw,
+              vipExt,
+              this.visitingCarPos.x,
+              this.visitingCarPos.z,
+              this.visitingCarYaw,
+              polExt,
+              1.0,
+              0.0
+            )
+          ) {
+            vx = _tmpSepOut.ax;
+            vz = _tmpSepOut.az;
+            hitOtherCar = true;
+          }
+        }
+
+        if (hitOtherCar) {
+          const safeAfterCar = this.resolveCollisions(vx, vz, 1.45);
+          vx = safeAfterCar.x;
+          vz = safeAfterCar.z;
+          this.vipSpeed *= -0.18;
+          if (crashSpeed > 3.2 && this.vehicleCrashCooldown <= 0) {
+            this.vehicleCrashCooldown = 0.55;
+            this.callbacks.onVehicleCrash?.(crashSpeed > 12);
+          }
+        }
+
+        this.vipPos.set(vx, 0, vz);
         this.playerPos.copy(this.vipPos);
       }
 
       this.vipVehicle.group.position.copy(this.vipPos);
       this.vipVehicle.group.rotation.y = this.vipYaw;
-      animateVehicleRig(this.vipVehicle, this.vipSpeed, this.vipSteer, dt, elapsed, false);
+      animateVehicleRig(this.vipVehicle, this.vipSpeed, this.vipSteer, dt, elapsed, this.sirenActive || Math.abs(this.vipSpeed) > 1.5);
       if (!carBlockedByCrowd) {
         this.pushTrailSample(this.vipPos, this.vipYaw);
       }
@@ -2804,8 +3791,9 @@ export class MumbaiWorldEngine {
         const nextX = this.playerPos.x + _moveDir.x * moveSpeed * dt;
         const nextZ = this.playerPos.z + _moveDir.z * moveSpeed * dt;
         const resolved = this.resolveCollisions(nextX, nextZ, 0.65);
-        this.playerPos.x = resolved.x;
-        this.playerPos.z = resolved.z;
+        const resolvedCars = this.resolveHumanAroundVehicles(resolved.x, resolved.z, 0.55, true);
+        this.playerPos.x = resolvedCars.x;
+        this.playerPos.z = resolvedCars.z;
 
         const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
         let diff = targetYaw - this.playerYaw;
@@ -2817,14 +3805,15 @@ export class MumbaiWorldEngine {
 
       this.playerRig.group.position.copy(this.playerPos);
       this.playerRig.group.rotation.y = this.playerYaw;
-      animateHumanRig(
-        this.playerRig,
-        speedNorm,
-        elapsed,
-        0,
-        dt,
-        this.playerStrikeTimer > 0 ? 'player_fight' : false
-      );
+      const playerAction: HumanActionMode | false =
+        this.playerFireTimer > 0
+          ? 'fire_gun'
+          : this.playerArmed
+          ? 'aim_gun'
+          : this.playerStrikeTimer > 0
+          ? 'player_fight'
+          : false;
+      animateHumanRig(this.playerRig, speedNorm, elapsed, 0, dt, playerAction);
 
       if (this.currentZone === 'mumbai_city') {
         animateVehicleRig(this.vipVehicle, 0, 0, dt, elapsed, false);
@@ -2833,17 +3822,19 @@ export class MumbaiWorldEngine {
 
     if (this.currentZone === 'mumbai_city') {
       this.updateConvoyAndPatrols(dt, elapsed);
+      this.updateMumbaiTrafficAndSeaAir(dt, elapsed);
       this.updateSecurityEscortSquad(dt, elapsed);
       this.updateProtestAndRiotControl(dt, elapsed);
       this.updateAmbulanceRescue(dt, elapsed);
       this.updateCorruptionArrestSequence(dt, elapsed);
       this.updateCivilianPedestrians(dt, elapsed);
+      this.updateRoadshowMilestones(elapsed);
     }
 
     // Update Summoned Party Leader Car Arrival & Meeting
     this.updateVisitingLeader(dt, elapsed);
 
-    // Smoothly damped third-person camera (with cinematic focus when ACB arrest is underway)
+    // Smoothly damped third-person camera (with cinematic focus for ACB arrest or Aerial VIP Chopper Cam)
     const isArrestFocus = this.currentZone === 'mumbai_city' && this.arrestState !== 'idle';
     const targetAnchor = isArrestFocus
       ? _arrestCamAnchor.set(
@@ -2858,22 +3849,48 @@ export class MumbaiWorldEngine {
       : this.vehiclePhase === 'driving'
       ? this.vipPos
       : this.playerPos;
-    const horizDist = Math.cos(this.camPitch) * this.camDist;
-    const vertDist = Math.sin(this.camPitch) * this.camDist + (this.vehiclePhase === 'driving' ? 2.4 : 1.7);
-    _desiredCamPos.set(
-      targetAnchor.x + Math.sin(this.camYaw) * horizDist,
-      targetAnchor.y + vertDist,
-      targetAnchor.z + Math.cos(this.camYaw) * horizDist
-    );
-    this.clampCameraClearOfBuildings(_desiredCamPos);
+
+    if (this.sunLight) {
+      const sunOffX = this.timeOfDay === 'sunset' ? -68 : this.timeOfDay === 'night' ? -30 : 55;
+      const sunOffY = this.timeOfDay === 'sunset' ? 32 : this.timeOfDay === 'night' ? 48 : 78;
+      const sunOffZ = this.timeOfDay === 'sunset' ? 48 : this.timeOfDay === 'night' ? -25 : 45;
+      this.sunLight.position.set(targetAnchor.x + sunOffX, sunOffY, targetAnchor.z + sunOffZ);
+      this.sunLight.target.position.set(targetAnchor.x, 0, targetAnchor.z);
+    }
+
     const camLambda = 1 - Math.exp(-8.5 * dt);
-    this.camera.position.lerp(_desiredCamPos, camLambda);
-    _lookTarget.set(
-      targetAnchor.x,
-      targetAnchor.y + (this.vehiclePhase === 'driving' || isArrestFocus ? 1.4 : 1.55),
-      targetAnchor.z
-    );
-    this.camera.lookAt(_lookTarget);
+    if (this.aerialCamActive && this.currentZone === 'mumbai_city' && !isArrestFocus) {
+      const aftX = Math.sin(this.heliYaw);
+      const aftZ = Math.cos(this.heliYaw);
+      _desiredCamPos.set(
+        this.heliPos.x - aftX * 15.5,
+        this.heliPos.y + 7.5,
+        this.heliPos.z - aftZ * 15.5
+      );
+      this.camera.position.lerp(_desiredCamPos, 1 - Math.exp(-4.5 * dt));
+      _lookTarget.set(
+        THREE.MathUtils.lerp(this.heliPos.x, targetAnchor.x, 0.45),
+        2.5,
+        THREE.MathUtils.lerp(this.heliPos.z, targetAnchor.z, 0.45)
+      );
+      this.camera.lookAt(_lookTarget);
+    } else {
+      const horizDist = Math.cos(this.camPitch) * this.camDist;
+      const vertDist = Math.sin(this.camPitch) * this.camDist + (this.vehiclePhase === 'driving' ? 2.4 : 1.7);
+      _desiredCamPos.set(
+        targetAnchor.x + Math.sin(this.camYaw) * horizDist,
+        targetAnchor.y + vertDist,
+        targetAnchor.z + Math.cos(this.camYaw) * horizDist
+      );
+      this.clampCameraClearOfBuildings(_desiredCamPos);
+      this.camera.position.lerp(_desiredCamPos, camLambda);
+      _lookTarget.set(
+        targetAnchor.x,
+        targetAnchor.y + (this.vehiclePhase === 'driving' || isArrestFocus ? 1.4 : 1.55),
+        targetAnchor.z
+      );
+      this.camera.lookAt(_lookTarget);
+    }
 
     // Nearest Interactive Target Detection
     const zones =
@@ -3204,7 +4221,12 @@ export class MumbaiWorldEngine {
     const attackAnchor = this.protestCenter;
     const isMilitaryOrder = Boolean(protest.militaryCalled || order === 'military_protection');
 
-    // 1. Update Riot / Car-Protection Police Squad (actively intercepts & pushes back attacking protesters!)
+    // 1. Update Riot / Car-Protection Police Squad (actively intercepts & pushes back attacking protesters; draws pistols under High Response/crisis)
+    const policeFirearmsDrawn =
+      !protest.againstPlayer &&
+      (this.playerArmed || protest.responseLevel === 'high' || pressure < 34);
+    let riotShotFiredThisTick = false;
+
     if (protest.policeCalled) {
       const waitDoorOpen = surroundCar && this.policeDoorExitTimer < 0.45;
       const policeRingR = isMilitaryOrder
@@ -3219,12 +4241,15 @@ export class MumbaiWorldEngine {
       for (let rIdx = 0; rIdx < this.riotPolice.length; rIdx++) {
         const r = this.riotPolice[rIdx];
         if (!r.rig.group.visible) r.rig.group.visible = true;
+        setCharacterArmed(r.rig, policeFirearmsDrawn);
+        if (r.rig.muzzleFlash) r.rig.muzzleFlash.visible = false;
+
         if (waitDoorOpen) {
           r.rig.group.position.copy(r.position);
-          animateHumanRig(r.rig, 0, elapsed, r.phase, dt, 'guard');
+          animateHumanRig(r.rig, 0, elapsed, r.phase, dt, policeFirearmsDrawn ? 'aim_gun' : 'guard');
           continue;
         }
-        let policeAction: HumanActionMode = 'guard';
+        let policeAction: HumanActionMode = policeFirearmsDrawn ? 'aim_gun' : 'guard';
 
         if (order === 'lathi_charge' && !protest.againstPlayer && visibleCrowdLimit > 0) {
           const targetProtester = this.protesters[(r.targetIdx + rIdx) % visibleCrowdLimit];
@@ -3247,7 +4272,21 @@ export class MumbaiWorldEngine {
               );
               r.speedNorm = 0;
             }
-            policeAction = dist < 2.2 ? 'lathi_strike' : 'default';
+            if (policeFirearmsDrawn && dist < 4.5 && !riotShotFiredThisTick && this.policeFireCooldown <= 0 && rIdx % 4 === 0) {
+              policeAction = 'warning_shot';
+              riotShotFiredThisTick = true;
+              this.policeFireCooldown = 0.85;
+              if (r.rig.muzzleFlash) r.rig.muzzleFlash.visible = true;
+              this.spawnBulletTracer(r.position.x, 1.9, r.position.z, r.position.x + Math.sin(r.yaw) * 4, 5.2, r.position.z + Math.cos(r.yaw) * 4, '#FDE047');
+              this.callbacks.onWeaponFired?.({
+                by: 'police',
+                hitCivilian: false,
+                suppressedProtesters: 1,
+                location: protest.location,
+              });
+            } else {
+              policeAction = dist < 2.2 ? (policeFirearmsDrawn ? 'aim_gun' : 'lathi_strike') : 'default';
+            }
           } else {
             const offset = surroundCar ? r.carRingOffset : r.cordonOffset;
             _targetPos.copy(this.protestCenter).add(offset);
@@ -3263,7 +4302,7 @@ export class MumbaiWorldEngine {
             } else {
               r.yaw = surroundCar ? Math.atan2(r.carRingOffset.x, r.carRingOffset.z) : 0;
               r.speedNorm = 0;
-              policeAction = 'guard';
+              policeAction = policeFirearmsDrawn ? 'aim_gun' : 'guard';
             }
           }
         } else {
@@ -3324,20 +4363,37 @@ export class MumbaiWorldEngine {
             r.position.z += _deltaVec.z * spd * dt;
             r.yaw = Math.atan2(_deltaVec.x, _deltaVec.z);
             r.speedNorm = spd / 4.8;
-            policeAction = 'default';
+            policeAction = policeFirearmsDrawn ? 'aim_gun' : 'default';
           } else {
             if (threatProtester) {
               r.yaw = Math.atan2(
                 threatProtester.position.x - r.position.x,
                 threatProtester.position.z - r.position.z
               );
-              policeAction =
-                threatDistSq < 4.2 && (protest.responseLevel !== 'low' || pressure < 65)
+              if (policeFirearmsDrawn && threatDistSq < 7.5 && !riotShotFiredThisTick && this.policeFireCooldown <= 0) {
+                policeAction = 'warning_shot';
+                riotShotFiredThisTick = true;
+                this.policeFireCooldown = 0.95;
+                if (r.rig.muzzleFlash) r.rig.muzzleFlash.visible = true;
+                this.spawnBulletTracer(r.position.x, 1.9, r.position.z, r.position.x + Math.sin(r.yaw) * 4, 5.2, r.position.z + Math.cos(r.yaw) * 4, '#FDE047');
+                threatProtester.position.x += Math.sin(r.yaw) * 1.6;
+                threatProtester.position.z += Math.cos(r.yaw) * 1.6;
+                this.callbacks.onWeaponFired?.({
+                  by: 'police',
+                  hitCivilian: false,
+                  suppressedProtesters: 1,
+                  location: protest.location,
+                });
+              } else {
+                policeAction = policeFirearmsDrawn
+                  ? 'aim_gun'
+                  : threatDistSq < 4.2 && (protest.responseLevel !== 'low' || pressure < 65)
                   ? 'lathi_strike'
                   : 'guard';
+              }
             } else {
               r.yaw = Math.atan2(r.position.x - cordonCenter.x, r.position.z - cordonCenter.z);
-              policeAction = 'guard';
+              policeAction = policeFirearmsDrawn ? 'aim_gun' : 'guard';
             }
             r.speedNorm = 0;
           }
@@ -3387,6 +4443,9 @@ export class MumbaiWorldEngine {
         for (let sIdx = 0; sIdx < this.militarySoldiers.length; sIdx++) {
           const ms = this.militarySoldiers[sIdx];
           if (!ms.rig.group.visible) ms.rig.group.visible = true;
+          setCharacterArmed(ms.rig, true);
+          if (ms.rig.muzzleFlash) ms.rig.muzzleFlash.visible = false;
+
           // Distribute 12 soldiers cleanly along the 4 edges of the Protective Square!
           const side = Math.floor(sIdx / 3);
           const posAlong = ((sIdx % 3) - 1) * (sqHalf * 0.65);
@@ -3408,7 +4467,7 @@ export class MumbaiWorldEngine {
           _targetPos.set(this.protestCenter.x + sx, 0, this.protestCenter.z + sz);
           _deltaVec.subVectors(_targetPos, ms.position);
           const dist = _deltaVec.length();
-          let soldierMode: HumanActionMode = 'guard';
+          let soldierMode: HumanActionMode = 'aim_gun';
           if (dist > 0.25) {
             const spd = Math.min(12.5, Math.max(2.8, dist * 2.6));
             _deltaVec.normalize();
@@ -3420,7 +4479,21 @@ export class MumbaiWorldEngine {
           } else {
             ms.yaw = Math.atan2(sx, sz);
             ms.speedNorm = 0;
-            soldierMode = 'guard';
+            if (!riotShotFiredThisTick && this.policeFireCooldown <= 0 && pressure < 75 && sIdx % 4 === Math.floor(elapsed) % 4) {
+              soldierMode = 'warning_shot';
+              riotShotFiredThisTick = true;
+              this.policeFireCooldown = 1.15;
+              if (ms.rig.muzzleFlash) ms.rig.muzzleFlash.visible = true;
+              this.spawnBulletTracer(ms.position.x, 1.95, ms.position.z, ms.position.x + Math.sin(ms.yaw) * 4.5, 5.6, ms.position.z + Math.cos(ms.yaw) * 4.5, '#FACC15');
+              this.callbacks.onWeaponFired?.({
+                by: 'military',
+                hitCivilian: false,
+                suppressedProtesters: 1,
+                location: protest.location,
+              });
+            } else {
+              soldierMode = pressure < 65 ? 'aim_gun' : 'guard';
+            }
           }
           ms.rig.group.position.copy(ms.position);
           ms.rig.group.rotation.y = ms.yaw;
@@ -4036,6 +5109,220 @@ export class MumbaiWorldEngine {
     }
   }
 
+  private updateMumbaiTrafficAndSeaAir(dt: number, elapsed: number): void {
+    // 1. Update 18 Ambient Moving Street Traffic Vehicles with Forward Corridor Braking + Solid 2-Circle Separation
+    const polExt = getVehicleExtent('police');
+    const vipExt = getVehicleExtent(this.vipVehicleType);
+    const protestActive = Boolean(this.activeProtest?.active);
+
+    for (let i = 0; i < this.trafficVehicles.length; i++) {
+      const tr = this.trafficVehicles[i];
+      const wp = tr.waypoints[tr.waypointIdx];
+      _deltaVec.subVectors(wp, tr.position);
+      const dist = _deltaVec.length();
+
+      if (dist < 1.2) {
+        tr.waypointIdx = (tr.waypointIdx + 1) % tr.waypoints.length;
+      }
+
+      const fwdX = Math.sin(tr.yaw);
+      const fwdZ = Math.cos(tr.yaw);
+      let desiredSpeed = tr.cruiseSpeed;
+
+      // Forward corridor check against VIP SUV, player on foot, protest, parked patrols, convoy, and all traffic
+      const dVipX = this.vipPos.x - tr.position.x;
+      const dVipZ = this.vipPos.z - tr.position.z;
+      const aheadVip = dVipX * fwdX + dVipZ * fwdZ;
+      const latVip = Math.abs(dVipX * fwdZ - dVipZ * fwdX);
+      if (dVipX * dVipX + dVipZ * dVipZ < 30 || (aheadVip > 0 && aheadVip < 7.2 && latVip < 2.2)) {
+        desiredSpeed = 0;
+      } else if (aheadVip > 0 && aheadVip < 11.5 && latVip < 2.5) {
+        desiredSpeed = Math.min(desiredSpeed, tr.cruiseSpeed * 0.35);
+      }
+
+      if (tr.position.distanceToSquared(this.playerPos) < 20) {
+        desiredSpeed = 0;
+      }
+      if (protestActive && tr.position.distanceToSquared(this.protestCenter) < 81) {
+        desiredSpeed = 0;
+      }
+
+      for (let j = 0; j < this.trafficVehicles.length; j++) {
+        if (i === j) continue;
+        const other = this.trafficVehicles[j];
+        const odx = other.position.x - tr.position.x;
+        const odz = other.position.z - tr.position.z;
+        const ahead = odx * fwdX + odz * fwdZ;
+        if (ahead > 0.2 && ahead < 7.8) {
+          const lat = Math.abs(odx * fwdZ - odz * fwdX);
+          if (lat < 2.05) {
+            desiredSpeed = ahead < 4.4 ? 0 : Math.min(desiredSpeed, Math.max(0, other.currentSpeed * 0.8));
+          }
+        }
+      }
+
+      for (const patrol of this.parkedPatrolCars) {
+        const pdx = patrol.group.position.x - tr.position.x;
+        const pdz = patrol.group.position.z - tr.position.z;
+        const ahead = pdx * fwdX + pdz * fwdZ;
+        if (ahead > 0 && ahead < 6.4 && Math.abs(pdx * fwdZ - pdz * fwdX) < 2.05) {
+          desiredSpeed = 0;
+        }
+      }
+
+      if (this.convoyActive) {
+        for (const car of this.convoyCars) {
+          const cdx = car.position.x - tr.position.x;
+          const cdz = car.position.z - tr.position.z;
+          const ahead = cdx * fwdX + cdz * fwdZ;
+          if (ahead > 0 && ahead < 6.6 && Math.abs(cdx * fwdZ - cdz * fwdX) < 2.15) {
+            desiredSpeed = 0;
+          }
+        }
+      }
+
+      tr.currentSpeed = THREE.MathUtils.damp(tr.currentSpeed, desiredSpeed, desiredSpeed === 0 ? 9.5 : 5.5, dt);
+
+      if (dist > 0.1 && tr.currentSpeed > 0.05) {
+        _deltaVec.normalize();
+        tr.position.x += _deltaVec.x * tr.currentSpeed * dt;
+        tr.position.z += _deltaVec.z * tr.currentSpeed * dt;
+
+        const targetYaw = Math.atan2(_deltaVec.x, _deltaVec.z);
+        let diff = targetYaw - tr.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        tr.yaw += diff * Math.min(1, dt * 6.5);
+        tr.steer = THREE.MathUtils.clamp(diff * 1.2, -0.35, 0.35);
+      } else {
+        tr.steer = THREE.MathUtils.damp(tr.steer, 0, 8, dt);
+      }
+    }
+
+    // Hard 2-circle separation pass across traffic vehicles, parked patrols, convoy, and VIP car (never overlap!)
+    for (let i = 0; i < this.trafficVehicles.length; i++) {
+      const trA = this.trafficVehicles[i];
+      const extA = getVehicleExtent(trA.kind);
+
+      for (let j = i + 1; j < this.trafficVehicles.length; j++) {
+        const trB = this.trafficVehicles[j];
+        const extB = getVehicleExtent(trB.kind);
+        if (resolveVehicleCapsulePair(trA.position.x, trA.position.z, trA.yaw, extA, trB.position.x, trB.position.z, trB.yaw, extB, 0.5, 0.5)) {
+          trA.position.x = _tmpSepOut.ax;
+          trA.position.z = _tmpSepOut.az;
+          trB.position.x = _tmpSepOut.bx;
+          trB.position.z = _tmpSepOut.bz;
+          trA.currentSpeed *= 0.45;
+          trB.currentSpeed *= 0.45;
+        }
+      }
+
+      if (resolveVehicleCapsulePair(trA.position.x, trA.position.z, trA.yaw, extA, this.vipPos.x, this.vipPos.z, this.vipYaw, vipExt, 1.0, 0.0)) {
+        trA.position.x = _tmpSepOut.ax;
+        trA.position.z = _tmpSepOut.az;
+        trA.currentSpeed = 0;
+      }
+
+      for (const patrol of this.parkedPatrolCars) {
+        if (
+          resolveVehicleCapsulePair(
+            trA.position.x,
+            trA.position.z,
+            trA.yaw,
+            extA,
+            patrol.group.position.x,
+            patrol.group.position.z,
+            patrol.group.rotation.y,
+            polExt,
+            1.0,
+            0.0
+          )
+        ) {
+          trA.position.x = _tmpSepOut.ax;
+          trA.position.z = _tmpSepOut.az;
+          trA.currentSpeed = 0;
+        }
+      }
+
+      if (this.convoyActive) {
+        for (const car of this.convoyCars) {
+          if (resolveVehicleCapsulePair(trA.position.x, trA.position.z, trA.yaw, extA, car.position.x, car.position.z, car.yaw, polExt, 0.85, 0.15)) {
+            trA.position.x = _tmpSepOut.ax;
+            trA.position.z = _tmpSepOut.az;
+            car.position.x = _tmpSepOut.bx;
+            car.position.z = _tmpSepOut.bz;
+            car.rig.group.position.copy(car.position);
+            trA.currentSpeed = 0;
+          }
+        }
+      }
+
+      const safeBuildings = this.resolveCollisions(trA.position.x, trA.position.z, extA.rad);
+      trA.position.x = safeBuildings.x;
+      trA.position.z = safeBuildings.z;
+      trA.rig.group.position.copy(trA.position);
+      trA.rig.group.rotation.y = trA.yaw;
+      animateVehicleRig(trA.rig, trA.currentSpeed, trA.steer, dt, elapsed, trA.kind === 'press_van');
+    }
+
+    // 2. Arabian Sea Harbor Ferry & Coast Guard Cutter
+    for (const v of this.seaVessels) {
+      v.z += v.dir * v.speed * dt;
+      if (v.z >= v.zMax) {
+        v.z = v.zMax;
+        v.dir = -1;
+      } else if (v.z <= v.zMin) {
+        v.z = v.zMin;
+        v.dir = 1;
+      }
+      v.rig.group.position.set(v.x, -0.1 + Math.sin(elapsed * 1.4 + v.phase) * 0.12, v.z);
+      v.rig.group.rotation.y = v.dir > 0 ? 0 : Math.PI;
+      v.rig.bodyPivot.rotation.z = Math.sin(elapsed * 1.2 + v.phase) * 0.03;
+      v.rig.bodyPivot.rotation.x = Math.cos(elapsed * 1.5 + v.phase) * 0.02;
+      if (v.rig.radarPivot) {
+        v.rig.radarPivot.rotation.y += dt * 3.8;
+      }
+    }
+
+    // 3. State VIP Helicopter Orbit & Spinning Rotors
+    if (this.vipHelicopter) {
+      const orbitAngle = elapsed * 0.14;
+      const cx = 18;
+      const cz = 4;
+      const rx = 56;
+      const rz = 74;
+      const nextX = cx + Math.cos(orbitAngle) * rx;
+      const nextZ = cz + Math.sin(orbitAngle) * rz;
+      const dx = nextX - this.heliPos.x;
+      const dz = nextZ - this.heliPos.z;
+      if (dx * dx + dz * dz > 0.0001) {
+        this.heliYaw = Math.atan2(dx, dz);
+      }
+      this.heliPos.set(nextX, 24 + Math.sin(elapsed * 0.9) * 1.2, nextZ);
+      this.vipHelicopter.group.position.copy(this.heliPos);
+      this.vipHelicopter.group.rotation.y = this.heliYaw;
+      this.vipHelicopter.group.rotation.z = -0.09;
+      this.vipHelicopter.mainRotor.rotation.y += dt * 24;
+      this.vipHelicopter.tailRotor.rotation.x += dt * 32;
+      this.vipHelicopter.strobeMat.emissiveIntensity = Math.sin(elapsed * 8) > 0 ? 2.4 : 0.3;
+    }
+  }
+
+  private updateRoadshowMilestones(elapsed: number): void {
+    if (!this.roadshowActive || !this.inVehicle || this.vehiclePhase !== 'driving') return;
+    if (Math.abs(this.vipSpeed) < 1.2) return;
+    for (const z of this.cityZones) {
+      if (z.position.distanceTo(this.vipPos) <= 13.5) {
+        const lastTime = this.roadshowVisited.get(z.id) ?? -999;
+        if (elapsed - lastTime > 36) {
+          this.roadshowVisited.set(z.id, elapsed);
+          this.callbacks.onRoadshowMilestone?.(z.label);
+          break;
+        }
+      }
+    }
+  }
+
   private updateCivilianPedestrians(dt: number, elapsed: number): void {
     const isDrivingFast =
       !this.titlePanMode &&
@@ -4093,7 +5380,8 @@ export class MumbaiWorldEngine {
         const nx = ped.position.x + _deltaVec.x * ped.walkSpeed * dt;
         const nz = ped.position.z + _deltaVec.z * ped.walkSpeed * dt;
         const safe = this.resolveCollisions(nx, nz, 0.45);
-        ped.position.set(safe.x, 0, safe.z);
+        const safeCars = this.resolveHumanAroundVehicles(safe.x, safe.z, 0.48, !isDrivingFast);
+        ped.position.set(safeCars.x, 0, safeCars.z);
 
         const targetYaw = Math.atan2(_deltaVec.x, _deltaVec.z);
         let diff = targetYaw - ped.yaw;

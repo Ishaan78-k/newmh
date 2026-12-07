@@ -60,6 +60,8 @@ import {
   Politician,
   ProtestLocationId,
   SaveSlotMetadata,
+  TimeOfDayMode,
+  VipVehicleType,
   WorldMapSnapshot,
 } from './types/game';
 
@@ -76,6 +78,14 @@ const EMPTY_MAP_SNAPSHOT: WorldMapSnapshot = {
   militaryPositions: [],
   protesterPositions: [],
   perimeterRadiusM: 100,
+  trafficPositions: [],
+  speedKmh: 0,
+  vipVehicleType: 'vip_suv',
+  timeOfDay: 'day',
+  sirenActive: false,
+  roadshowActive: false,
+  aerialCamActive: false,
+  playerArmed: false,
 };
 
 interface ErrorBoundaryState {
@@ -125,6 +135,12 @@ function AppContent() {
   const [inVehicle, setInVehicle] = useState(false);
   const [vehicleTransitioning, setVehicleTransitioning] = useState<'entering' | 'exiting' | null>(null);
   const [convoyActive, setConvoyActive] = useState(true);
+  const [vipVehicleType, setVipVehicleType] = useState<VipVehicleType>('vip_suv');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayMode>('day');
+  const [sirenActive, setSirenActive] = useState(false);
+  const [roadshowActive, setRoadshowActive] = useState(false);
+  const [aerialCamActive, setAerialCamActive] = useState(false);
+  const [playerArmed, setPlayerArmed] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [worldMapSnapshot, setWorldMapSnapshot] = useState<WorldMapSnapshot>(EMPTY_MAP_SNAPSHOT);
@@ -256,6 +272,35 @@ function AppContent() {
         setConvoyActive(conv);
         setVehicleTransitioning(transitionMode ?? null);
       },
+      onFleetStateChange: (info) => {
+        setVipVehicleType(info.vipVehicleType);
+        setTimeOfDay(info.timeOfDay);
+        setSirenActive(info.sirenActive);
+        setRoadshowActive(info.roadshowActive);
+        setAerialCamActive(info.aerialCamActive);
+      },
+      onHornTriggered: (heavy) => {
+        soundEngine.playHorn(heavy);
+      },
+      onRoadshowMilestone: (landmarkLabel) => {
+        soundEngine.playRallyCheer();
+        setGameState((prev) => {
+          if (!prev) return prev;
+          const party = prev.parties[prev.playerPartyId];
+          if (!party) return prev;
+          return {
+            ...prev,
+            parties: {
+              ...prev.parties,
+              [prev.playerPartyId]: {
+                ...party,
+                publicTrust: Math.min(100, party.publicTrust + 1),
+              },
+            },
+          };
+        });
+        showToast(`Roadshow Rally Cheer at ${landmarkLabel}! +1% Public Trust`);
+      },
       onProtestDispersed: () => {
         setGameState((prev) => (prev ? clearResolvedProtest(prev) : prev));
         showToast('Street cleared — public order impact recorded for the next election.');
@@ -289,6 +334,64 @@ function AppContent() {
       },
       onArrestSequenceStateChange: (info) => {
         setArrestSequenceInfo(info);
+      },
+      onVehicleCrash: (heavy) => {
+        soundEngine.playImpactThud();
+        if (heavy) {
+          showToast('Vehicle collision! Slow down around Mumbai traffic & patrol cars.');
+        }
+      },
+      onWeaponStateChange: (armed) => {
+        setPlayerArmed(armed);
+        soundEngine.playWeaponCock();
+      },
+      onWeaponFired: ({ by, hitCivilian, hitNpcName, suppressedProtesters, location }) => {
+        soundEngine.playGunshot(by === 'military');
+        if (by !== 'player') return;
+
+        if (hitCivilian || hitNpcName) {
+          const targetDesc = hitNpcName ? `${hitNpcName}` : 'a Mumbai citizen';
+          setGameState((prev) =>
+            prev
+              ? reportPlayerCriminalOffense(
+                  prev,
+                  'excessive_force',
+                  `Fired Sidearm at ${targetDesc}!`,
+                  `You discharged your licensed VIP firearm hitting ${targetDesc} in public. Police & courts registered an excessive force case.`,
+                  location
+                )
+              : prev
+          );
+          showToast(`CRIMINAL PROBE: Fired weapon hitting ${targetDesc}!`);
+        } else if (suppressedProtesters > 0) {
+          setGameState((prev) => {
+            if (!prev) return prev;
+            const p = prev.parties[prev.playerPartyId];
+            return {
+              ...prev,
+              parties: p
+                ? {
+                    ...prev.parties,
+                    [prev.playerPartyId]: {
+                      ...p,
+                      publicTrust: Math.max(0, p.publicTrust - 2),
+                    },
+                  }
+                : prev.parties,
+              protest: prev.protest?.active
+                ? {
+                    ...prev.protest,
+                    crowdCount: Math.max(4, prev.protest.crowdCount - suppressedProtesters),
+                  }
+                : prev.protest,
+            };
+          });
+          showToast(
+            `Shots fired: ${suppressedProtesters} aggressive protester${suppressedProtesters > 1 ? 's' : ''} pushed back (-2% Public Trust)`
+          );
+        } else {
+          showToast('Sidearm fired — Escort Police drew weapons on high alert!');
+        }
       },
       onWebGLContextError: (msg) => setWebglError(msg),
     });
@@ -427,6 +530,8 @@ function AppContent() {
     setGameState(initial);
     setActivePanel(null);
     worldRef.current?.setWorldZone('mumbai_city');
+    worldRef.current?.setVipVehicleType(initial.vipVehicleType || 'vip_suv');
+    worldRef.current?.setTimeOfDay(initial.timeOfDay || 'day');
     await autosaveGame(initial);
     await refreshSaveSlots();
     showToast(`Campaign started as President of ${initial.parties[initial.playerPartyId].shortName}!`);
@@ -442,6 +547,8 @@ function AppContent() {
     setGameState(loaded);
     setActivePanel(null);
     worldRef.current?.setWorldZone(loaded.worldZone || 'mumbai_city');
+    worldRef.current?.setVipVehicleType(loaded.vipVehicleType || 'vip_suv');
+    worldRef.current?.setTimeOfDay(loaded.timeOfDay || 'day');
     showToast(`Loaded campaign (Day ${loaded.day}).`);
   };
 
@@ -525,6 +632,60 @@ function AppContent() {
     const next = !convoyActive;
     worldRef.current?.setConvoyActive(next);
     showToast(next ? '12-Car Mumbai Police Convoy Active (6 Ahead + 6 Behind)' : 'Police Escort Convoy Standing By');
+  };
+
+  const handleSelectVipVehicle = (variant: VipVehicleType) => {
+    soundEngine.playClick();
+    worldRef.current?.setVipVehicleType(variant);
+    setGameState((prev) => (prev ? { ...prev, vipVehicleType: variant } : prev));
+    const names: Record<VipVehicleType, string> = {
+      vip_suv: 'VIP Flagship Thar SUV',
+      cm_limo: 'CM Armored Luxury Sedan',
+      campaign_rath: 'Maharally Open-Top Campaign Rath',
+      armored_apc: 'Z+ Bulletproof Command APC',
+    };
+    showToast(`VIP Garage switched to ${names[variant]}`);
+  };
+
+  const handleCycleTimeOfDay = () => {
+    soundEngine.playClick();
+    const next = worldRef.current?.cycleTimeOfDay() || 'day';
+    setGameState((prev) => (prev ? { ...prev, timeOfDay: next } : prev));
+    showToast(
+      next === 'night'
+        ? 'Mumbai Night Mode — Streetlamps & Skyline Lights Active'
+        : next === 'sunset'
+        ? 'Mumbai Golden Sunset over Marine Drive'
+        : 'Mumbai Bright Daylight Mode'
+    );
+  };
+
+  const handleTriggerHorn = () => {
+    worldRef.current?.triggerHorn();
+  };
+
+  const handleToggleSiren = () => {
+    const next = worldRef.current?.toggleSiren() ?? false;
+    if (next) soundEngine.playSirenBurst();
+    else soundEngine.playClick();
+    showToast(next ? 'Escort Police Sirens & Flashers Activated' : 'Escort Sirens Off');
+  };
+
+  const handleToggleRoadshow = () => {
+    const next = worldRef.current?.toggleRoadshow() ?? false;
+    if (next) soundEngine.playRallyCheer();
+    else soundEngine.playClick();
+    showToast(
+      next
+        ? 'Mobile Roadshow Active — Drive past Mumbai landmarks to earn Public Trust!'
+        : 'Roadshow Rally Paused'
+    );
+  };
+
+  const handleToggleAerialCam = () => {
+    soundEngine.playClick();
+    const next = worldRef.current?.toggleAerialCam() ?? false;
+    showToast(next ? 'VIP Helicopter Aerial Camera Enabled (C to return)' : 'Third-Person Ground Camera');
   };
 
   const handleFocusProtest = useCallback(
@@ -657,6 +818,15 @@ function AppContent() {
   const handleTriggerFight = useCallback(() => {
     soundEngine.playClick();
     worldRef.current?.triggerPlayerFightStrike();
+  }, []);
+
+  const handleToggleWeapon = useCallback(() => {
+    const armed = worldRef.current?.togglePlayerWeapon() ?? false;
+    showToast(armed ? 'VIP Service Sidearm Drawn (V to Fire, X to Holster)' : 'Sidearm Holstered');
+  }, [showToast]);
+
+  const handleFireWeapon = useCallback(() => {
+    worldRef.current?.firePlayerWeapon();
   }, []);
 
   const handleSubmitResignation = useCallback(() => {
@@ -863,6 +1033,11 @@ function AppContent() {
             inVehicle={inVehicle}
             vehicleTransitioning={vehicleTransitioning}
             convoyActive={convoyActive}
+            vipVehicleType={vipVehicleType}
+            timeOfDay={timeOfDay}
+            sirenActive={sirenActive}
+            roadshowActive={roadshowActive}
+            aerialCamActive={aerialCamActive}
             touchControlsEnabled={touchControlsEnabled}
             onToggleTouchControls={() => setTouchControlsEnabled((v) => !v)}
             onTouchMove={handleTouchMove}
@@ -901,6 +1076,12 @@ function AppContent() {
             onToggleWorldZone={handleToggleWorldZone}
             onToggleVehicle={handleToggleVehicle}
             onToggleConvoy={handleToggleConvoy}
+            onSelectVipVehicle={handleSelectVipVehicle}
+            onCycleTimeOfDay={handleCycleTimeOfDay}
+            onTriggerHorn={handleTriggerHorn}
+            onToggleSiren={handleToggleSiren}
+            onToggleRoadshow={handleToggleRoadshow}
+            onToggleAerialCam={handleToggleAerialCam}
             onTeleportLandmark={handleTeleportLandmark}
             onInteractTarget={handleInteractionTrigger}
             onCallPolice={handleCallPolice}
@@ -912,6 +1093,9 @@ function AppContent() {
             onFocusProtest={handleFocusProtest}
             onTriggerControversialOrder={handleTriggerControversialOrder}
             onTriggerFight={handleTriggerFight}
+            playerArmed={playerArmed}
+            onToggleWeapon={handleToggleWeapon}
+            onFireWeapon={handleFireWeapon}
             onSubmitResignation={handleSubmitResignation}
             arrestSequenceInfo={arrestSequenceInfo}
             onSkipArrestSequence={() => worldRef.current?.skipArrestCutscene()}

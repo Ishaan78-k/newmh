@@ -7,10 +7,10 @@ interface TacticalMinimapProps {
   compact?: boolean;
 }
 
-const WORLD_MIN_X = -50;
-const WORLD_MAX_X = 72;
-const WORLD_MIN_Z = -62;
-const WORLD_MAX_Z = 62;
+const WORLD_MIN_X = -56;
+const WORLD_MAX_X = 112;
+const WORLD_MIN_Z = -112;
+const WORLD_MAX_Z = 112;
 
 function toMapX(wx: number, size: number): number {
   const t = (wx - WORLD_MIN_X) / (WORLD_MAX_X - WORLD_MIN_X);
@@ -39,13 +39,18 @@ function protesterColor(p?: CrowdPersonality): string {
 }
 
 const LANDMARKS: Array<{ id: string; code: string; x: number; z: number; color: string }> = [
-  { id: 'bungalow', code: 'B', x: -20.5, z: 35.8, color: '#34D399' },
-  { id: 'hq', code: 'HQ', x: 18, z: -5, color: '#F97316' },
+  { id: 'raj_bhavan', code: 'RB', x: -17, z: -85.5, color: '#FDE047' },
+  { id: 'high_court', code: 'HC', x: 19, z: -85.5, color: '#FB923C' },
   { id: 'vidhan', code: 'VB', x: -17, z: -4.8, color: '#FBBF24' },
+  { id: 'hq', code: 'HQ', x: 18, z: -5, color: '#F97316' },
+  { id: 'bkc', code: 'BKC', x: 83.5, z: -8, color: '#38BDF8' },
   { id: 'mantralaya', code: 'M', x: -17, z: 17.8, color: '#60A5FA' },
   { id: 'bmc', code: 'BMC', x: 18, z: 17.5, color: '#F472B6' },
+  { id: 'bungalow', code: 'B', x: -20.5, z: 35.8, color: '#34D399' },
   { id: 'maidan', code: 'AM', x: 20, z: 44.5, color: '#A3E635' },
   { id: 'mla', code: 'MLA', x: 44.5, z: 41.0, color: '#38BDF8' },
+  { id: 'gateway', code: 'GW', x: -18, z: 87.2, color: '#F59E0B' },
+  { id: 'helipad', code: 'H', x: 56, z: 85.5, color: '#22D3EE' },
 ];
 
 export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
@@ -53,7 +58,7 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
   locationLabel,
   compact = false,
 }) => {
-  const size = compact ? 124 : 148;
+  const size = compact ? 132 : 156;
   const vipSvgX = toMapX(snapshot.vipX, size);
   const vipSvgY = toMapY(snapshot.vipZ, size);
   const playerSvgX = toMapX(snapshot.playerX, size);
@@ -65,9 +70,9 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
     ? toMapY(snapshot.protestCenterZ, size)
     : vipSvgY;
 
-  // Map 100m -> 10m protective square cleanly to SVG box radius
   const worldHalf = Math.max(3.6, Math.min(24, snapshot.perimeterRadiusM * 0.24));
   const sqHalfPx = Math.max(6, (worldHalf / (WORLD_MAX_X - WORLD_MIN_X)) * size);
+  const traffic = snapshot.trafficPositions || [];
 
   return (
     <div className="pointer-events-auto bg-slate-950/95 border border-slate-800 rounded-xl p-2 shadow-xl flex flex-col gap-1.5">
@@ -88,19 +93,21 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
         <rect
           x={0}
           y={0}
-          width={toMapX(-42, size)}
+          width={toMapX(-43, size)}
           height={size}
           fill="#0C4A6E"
-          opacity={0.55}
+          opacity={0.58}
         />
 
-        {/* Civic Road Grid */}
-        <line x1={toMapX(-40, size)} y1={0} x2={toMapX(-40, size)} y2={size} stroke="#334155" strokeWidth={2.5} />
-        <line x1={toMapX(0, size)} y1={0} x2={toMapX(0, size)} y2={size} stroke="#334155" strokeWidth={3} />
-        <line x1={toMapX(36, size)} y1={0} x2={toMapX(36, size)} y2={size} stroke="#334155" strokeWidth={2.5} />
-        <line x1={0} y1={toMapY(6, size)} x2={size} y2={toMapY(6, size)} stroke="#334155" strokeWidth={2.5} />
-        <line x1={0} y1={toMapY(30, size)} x2={size} y2={toMapY(30, size)} stroke="#334155" strokeWidth={2.5} />
-        <line x1={0} y1={toMapY(-26, size)} x2={size} y2={toMapY(-26, size)} stroke="#334155" strokeWidth={2.2} />
+        {/* Extended Civic Road Grid (4 N-S avenues + 4 E-W avenues) */}
+        <line x1={toMapX(-34, size)} y1={0} x2={toMapX(-34, size)} y2={size} stroke="#334155" strokeWidth={2.3} />
+        <line x1={toMapX(0, size)} y1={0} x2={toMapX(0, size)} y2={size} stroke="#334155" strokeWidth={2.5} />
+        <line x1={toMapX(38, size)} y1={0} x2={toMapX(38, size)} y2={size} stroke="#334155" strokeWidth={2.3} />
+        <line x1={toMapX(74, size)} y1={0} x2={toMapX(74, size)} y2={size} stroke="#334155" strokeWidth={2.1} />
+        <line x1={toMapX(-40, size)} y1={toMapY(-76, size)} x2={toMapX(92, size)} y2={toMapY(-76, size)} stroke="#334155" strokeWidth={2.1} />
+        <line x1={toMapX(-40, size)} y1={toMapY(-34, size)} x2={toMapX(92, size)} y2={toMapY(-34, size)} stroke="#334155" strokeWidth={2.1} />
+        <line x1={toMapX(-40, size)} y1={toMapY(26, size)} x2={toMapX(92, size)} y2={toMapY(26, size)} stroke="#334155" strokeWidth={2.1} />
+        <line x1={toMapX(-40, size)} y1={toMapY(76, size)} x2={toMapX(92, size)} y2={toMapY(76, size)} stroke="#334155" strokeWidth={2.1} />
 
         {/* Civic Landmark Markers */}
         {LANDMARKS.map((lm) => {
@@ -109,20 +116,20 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
           return (
             <g key={lm.id}>
               <rect
-                x={lx - 4}
-                y={ly - 4}
-                width={8}
-                height={8}
-                rx={1.5}
+                x={lx - 3}
+                y={ly - 3}
+                width={6}
+                height={6}
+                rx={1.2}
                 fill="#0F172A"
                 stroke={lm.color}
-                strokeWidth={1.1}
+                strokeWidth={1}
               />
               <text
                 x={lx}
-                y={ly - 6}
+                y={ly - 4.5}
                 textAnchor="middle"
-                fontSize="6.5"
+                fontSize="5.6"
                 fill="#94A3B8"
                 fontWeight="600"
               >
@@ -140,9 +147,28 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
           height={sqHalfPx * 2}
           fill={snapshot.militaryPositions.length > 0 ? '#10B98114' : '#38BDF810'}
           stroke={snapshot.militaryPositions.length > 0 ? '#F59E0B' : '#10B981'}
-          strokeWidth={1.2}
+          strokeWidth={1.1}
           strokeDasharray="3 2"
         />
+
+        {/* Live Street Traffic Vehicles */}
+        {traffic.map((t, idx) => (
+          <circle
+            key={`tr_${idx}`}
+            cx={toMapX(t.x, size)}
+            cy={toMapY(t.z, size)}
+            r={1.35}
+            fill={
+              t.kind === 'best_bus'
+                ? '#EF4444'
+                : t.kind === 'press_van'
+                ? '#F8FAFC'
+                : t.kind === 'kaali_peeli' || t.kind === 'auto_rickshaw'
+                ? '#FDE047'
+                : '#94A3B8'
+            }
+          />
+        ))}
 
         {/* Protester Crowd Dots */}
         {snapshot.protesterPositions.map((p, idx) => (
@@ -150,7 +176,7 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
             key={`pr_${idx}`}
             cx={toMapX(p.x, size)}
             cy={toMapY(p.z, size)}
-            r={1.7}
+            r={1.6}
             fill={protesterColor(p.personality)}
           />
         ))}
@@ -161,7 +187,7 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
             key={`pl_${idx}`}
             cx={toMapX(p.x, size)}
             cy={toMapY(p.z, size)}
-            r={2.1}
+            r={2}
             fill="#38BDF8"
             stroke="#0F172A"
             strokeWidth={0.6}
@@ -172,22 +198,31 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
         {snapshot.militaryPositions.map((m, idx) => (
           <rect
             key={`ml_${idx}`}
-            x={toMapX(m.x, size) - 2.1}
-            y={toMapY(m.z, size) - 2.1}
-            width={4.2}
-            height={4.2}
+            x={toMapX(m.x, size) - 2}
+            y={toMapY(m.z, size) - 2}
+            width={4}
+            height={4}
             fill="#10B981"
             stroke="#052E16"
             strokeWidth={0.6}
           />
         ))}
 
+        {/* State VIP Helicopter Marker */}
+        {snapshot.heliX !== undefined && snapshot.heliZ !== undefined && (
+          <g transform={`translate(${toMapX(snapshot.heliX, size)}, ${toMapY(snapshot.heliZ, size)})`}>
+            <line x1={-3.5} y1={-3.5} x2={3.5} y2={3.5} stroke="#22D3EE" strokeWidth={1.2} />
+            <line x1={-3.5} y1={3.5} x2={3.5} y2={-3.5} stroke="#22D3EE" strokeWidth={1.2} />
+            <circle cx={0} cy={0} r={1.8} fill="#0EA5E9" />
+          </g>
+        )}
+
         {/* VIP Vehicle Marker */}
         <rect
-          x={vipSvgX - 3.5}
-          y={vipSvgY - 3.5}
-          width={7}
-          height={7}
+          x={vipSvgX - 3.3}
+          y={vipSvgY - 3.3}
+          width={6.6}
+          height={6.6}
           rx={1.5}
           fill="#FACC15"
           stroke="#0F172A"
@@ -199,10 +234,10 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
           <circle
             cx={playerSvgX}
             cy={playerSvgY}
-            r={3.2}
+            r={3}
             fill="#FFFFFF"
             stroke="#F97316"
-            strokeWidth={1.4}
+            strokeWidth={1.3}
           />
         )}
       </svg>
@@ -213,9 +248,13 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
         <span aria-hidden="true">·</span>
         <span className="text-sky-400">Pol {snapshot.policePositions.length}</span>
         <span aria-hidden="true">·</span>
-        <span className="text-emerald-400">Mil {snapshot.militaryPositions.length}</span>
+        {snapshot.protestActive ? (
+          <span className="text-rose-400">Crd {snapshot.protesterPositions.length * 2}</span>
+        ) : (
+          <span className="text-yellow-300">Traf {traffic.length}</span>
+        )}
         <span aria-hidden="true">·</span>
-        <span className="text-rose-400">Crd {snapshot.protesterPositions.length * 2}</span>
+        <span className="text-cyan-300">Heli</span>
       </div>
     </div>
   );

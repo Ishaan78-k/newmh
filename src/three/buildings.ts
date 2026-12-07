@@ -45,9 +45,11 @@ export interface CityBuildResult {
   partyTrimMat: THREE.MeshStandardMaterial;
   seaMaterial: THREE.MeshStandardMaterial;
   seaUniforms: { uTime: { value: number } };
+  infraNodes?: never;
   infrastructureNodes: Record<InfrastructureProjectId, InfraNodePair>;
   metroTrainGroup: THREE.Group;
   setCompoundSecurityVisuals: (residenceGatesClosed: boolean, hqGatesClosed: boolean, cctvActive: boolean) => void;
+  setNightLightingFactor: (nightFactor: number) => void;
 }
 
 function addCollider(colliders: BuildingCollider[], cx: number, cz: number, halfW: number, halfD: number) {
@@ -90,7 +92,7 @@ export function buildMumbaiCivicDistrict(
     roughness: 0.88,
     metalness: 0.04,
   });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(340, 340), groundMat);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(440, 440), groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   cityGroup.add(ground);
@@ -114,23 +116,22 @@ export function buildMumbaiCivicDistrict(
        transformed.z += sin(transformed.x * 0.22 + uTime * 1.4) * 0.22 + cos(transformed.y * 0.18 + uTime * 1.1) * 0.18;`
     );
   };
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(240, 360, 48, 48), seaMat);
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(260, 460, 48, 48), seaMat);
   sea.rotation.x = -Math.PI / 2;
-  sea.position.set(-165, -0.35, 0);
+  sea.position.set(-175, -0.35, 0);
   sea.receiveShadow = true;
   cityGroup.add(sea);
 
-  // Marine Drive Curved-Feel Promenade Wall & Tetrapods
+  // Marine Drive Curved-Feel Promenade Wall & Tetrapods (extended z: -140..140)
   const promenadeMat = new THREE.MeshStandardMaterial({ color: '#A8A29E', roughness: 0.78, metalness: 0.05 });
-  const seaWall = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.35, 220), promenadeMat);
+  const seaWall = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.35, 280), promenadeMat);
   seaWall.position.set(-45, 0.55, 0);
   seaWall.castShadow = true;
   seaWall.receiveShadow = true;
   cityGroup.add(seaWall);
-  addCollider(colliders, -45, 0, 2.2, 110);
+  addCollider(colliders, -45, 0, 2.2, 140);
 
-  // Marine Drive Boulevard & Cross Streets (elevated y=0.025 to prevent z-fighting)
-  const roadMat = new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.82, metalness: 0.06 });
+  // Marine Drive Boulevard & Extended Cross Streets (elevated y=0.025 to prevent z-fighting)
   const makeRoad = (x: number, z: number, w: number, d: number, rotY = 0) => {
     const texClone = asphaltTex.clone();
     texClone.needsUpdate = true;
@@ -143,15 +144,17 @@ export function buildMumbaiCivicDistrict(
     mesh.receiveShadow = true;
     cityGroup.add(mesh);
   };
-  void roadMat;
 
-  // Main North-South Marine Drive & Civic Avenue
-  makeRoad(-34, 0, 11, 200);
-  makeRoad(0, 0, 10, 170);
-  makeRoad(38, 0, 10, 170);
-  // East-West Cross Streets
-  makeRoad(10, -34, 96, 10, Math.PI / 2);
-  makeRoad(10, 26, 96, 10, Math.PI / 2);
+  // Main North-South Avenues (Marine Drive, Central Civic, Metro Express & East BKC Boulevard)
+  makeRoad(-34, 0, 11, 240);
+  makeRoad(0, 0, 10, 230);
+  makeRoad(38, 0, 10, 230);
+  makeRoad(74, 0, 10, 230);
+  // East-West Cross Streets + North & South Outer Ring Boulevards
+  makeRoad(26, -76, 10, 134, Math.PI / 2);
+  makeRoad(26, -34, 10, 134, Math.PI / 2);
+  makeRoad(26, 26, 10, 134, Math.PI / 2);
+  makeRoad(26, 76, 10, 134, Math.PI / 2);
 
   // =========================================================
   // 2. VIDHAN BHAVAN (Maharashtra Assembly) at (x: -17, z: -18)
@@ -667,17 +670,222 @@ export function buildMumbaiCivicDistrict(
   );
 
   // =========================================================
-  // 8C. COMMERCIAL & RESIDENTIAL CITY BLOCKS + HORIZON SKYLINE
+  // 8C. EXTENDED MUMBAI LANDMARKS (RAJ BHAVAN, HIGH COURT, BKC, GATEWAY, HELIPAD)
+  // =========================================================
+
+  // 1. RAJ BHAVAN (Governor's Sea-Cliff Mansion) at (x: -17, z: -95)
+  const rajBhavan = new THREE.Group();
+  rajBhavan.position.set(-17, 0, -95);
+  const rbLawn = new THREE.Mesh(new THREE.PlaneGeometry(24, 18), gardenLawnMat);
+  rbLawn.rotation.x = -Math.PI / 2;
+  rbLawn.position.y = 0.03;
+  const rbMain = new THREE.Mesh(new THREE.BoxGeometry(18, 6.2, 10), creamStuccoMat);
+  rbMain.position.set(0, 3.1, -1.5);
+  rbMain.castShadow = true;
+  const rbVeranda = new THREE.Mesh(new THREE.BoxGeometry(18.6, 0.5, 3.2), marbleMat);
+  rbVeranda.position.set(0, 3.3, 4.4);
+  for (let cx = -7.5; cx <= 7.5; cx += 3.0) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 3.2, 10), bungWhiteMat);
+    col.position.set(cx, 1.6, 5.5);
+    rajBhavan.add(col);
+  }
+  const rbDome = new THREE.Mesh(new THREE.SphereGeometry(3.2, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), terracottaTileMat);
+  rbDome.position.set(0, 6.2, -1.5);
+  const rbSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(8.2, 1.8),
+    new THREE.MeshBasicMaterial({
+      map: createLandmarkSignTexture('RAJ BHAVAN', 'Governor Residence & Oath Ceremonies', '#F59E0B', maxAniso),
+    })
+  );
+  rbSign.position.set(0, 4.9, 3.65);
+  const rbBeacon = createBeaconRing('#F59E0B');
+  rbBeacon.position.set(0, 0.07, 9.5);
+  rajBhavan.add(rbLawn, rbMain, rbVeranda, rbDome, rbSign, rbBeacon);
+  clickableMeshes.push(rbMain, rbBeacon, rbSign);
+  cityGroup.add(rajBhavan);
+  addCollider(colliders, -17, -96.5, 9.5, 5.8);
+  zones.push({
+    id: 'zone_raj_bhavan',
+    position: new THREE.Vector3(-17, 0, -85.5),
+    radius: 4.6,
+    label: 'Raj Bhavan (Governor Estate)',
+    subtitle: 'Oath Briefing, Floor Test & Government Formation (E)',
+    actionType: 'open_government',
+  });
+
+  // 2. BOMBAY HIGH COURT & ANTI-CORRUPTION BENCH at (x: 19, z: -95)
+  const highCourt = new THREE.Group();
+  highCourt.position.set(19, 0, -95);
+  const hcBody = new THREE.Mesh(new THREE.BoxGeometry(17, 10.5, 11), heritageStone);
+  hcBody.position.set(0, 5.25, -1);
+  hcBody.castShadow = true;
+  const hcTower = new THREE.Mesh(new THREE.BoxGeometry(4.6, 17, 4.6), heritageStone);
+  hcTower.position.set(0, 8.5, 1.5);
+  hcTower.castShadow = true;
+  const hcSpire = new THREE.Mesh(new THREE.ConeGeometry(2.6, 4.5, 4), heritageDark);
+  hcSpire.rotation.y = Math.PI / 4;
+  hcSpire.position.set(0, 19.2, 1.5);
+  const hcSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(8.5, 2.0),
+    new THREE.MeshBasicMaterial({
+      map: createLandmarkSignTexture('BOMBAY HIGH COURT', 'Judicial Review & ACB Trials', '#EF4444', maxAniso),
+    })
+  );
+  hcSign.position.set(0, 5.6, 4.65);
+  const hcBeacon = createBeaconRing('#EF4444');
+  hcBeacon.position.set(0, 0.07, 9.5);
+  highCourt.add(hcBody, hcTower, hcSpire, hcSign, hcBeacon);
+  clickableMeshes.push(hcBody, hcTower, hcBeacon);
+  cityGroup.add(highCourt);
+  addCollider(colliders, 19, -96, 8.8, 5.8);
+  zones.push({
+    id: 'zone_high_court',
+    position: new THREE.Vector3(19, 0, -85.5),
+    radius: 4.6,
+    label: 'Bombay High Court',
+    subtitle: 'Inspect Corruption Cases, Warrants & Judicial Orders (E)',
+    actionType: 'open_corruption_console',
+  });
+
+  // 3. BANDRA-KURLA MEGA CONVENTION & ALLIANCE CENTER (BKC) at (x: 94, z: -8)
+  const bkc = new THREE.Group();
+  bkc.position.set(94, 0, -8);
+  const bkcGlassMat = new THREE.MeshStandardMaterial({ color: '#0369A1', roughness: 0.14, metalness: 0.82 });
+  const bkcMain = new THREE.Mesh(new THREE.BoxGeometry(15, 14, 20), bkcGlassMat);
+  bkcMain.position.set(1.5, 7, 0);
+  bkcMain.castShadow = true;
+  const bkcDome = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.6, 3.2, 24), marbleMat);
+  bkcDome.position.set(1.5, 15.6, 0);
+  const bkcSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(9.2, 2.1),
+    new THREE.MeshBasicMaterial({
+      map: createLandmarkSignTexture('BKC SUMMIT HALL', 'Mega Alliance & National Media', '#0EA5E9', maxAniso),
+    })
+  );
+  bkcSign.rotation.y = -Math.PI / 2;
+  bkcSign.position.set(-6.15, 6.2, 0);
+  const bkcBeacon = createBeaconRing('#0EA5E9');
+  bkcBeacon.position.set(-10.5, 0.07, 0);
+  bkc.add(bkcMain, bkcDome, bkcSign, bkcBeacon);
+  clickableMeshes.push(bkcMain, bkcDome, bkcBeacon);
+  cityGroup.add(bkc);
+  addCollider(colliders, 95.5, -8, 8.0, 10.5);
+  zones.push({
+    id: 'zone_bkc_summit',
+    position: new THREE.Vector3(83.5, 0, -8),
+    radius: 4.8,
+    label: 'BKC Convention & Summit Center',
+    subtitle: 'Coalition Summits, Seat Sharing & Alliance Treaties (E)',
+    actionType: 'open_alliance',
+  });
+
+  // 4. GATEWAY OF INDIA WATERFRONT PLAZA & HARBOR PIER at (x: -18, z: 95)
+  const concretePierMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.72, metalness: 0.08 });
+  const gateway = new THREE.Group();
+  gateway.position.set(-18, 0, 95);
+  const basaltMat = new THREE.MeshStandardMaterial({ color: '#C7A97C', roughness: 0.72, metalness: 0.08 });
+  const gwPlaza = new THREE.Mesh(new THREE.BoxGeometry(26, 0.16, 18), pavedDriveMat);
+  gwPlaza.position.set(0, 0.08, 0);
+  gwPlaza.receiveShadow = true;
+  // Twin Pier Pillars & Central Triumphal Arch
+  [-5.2, 5.2].forEach((px) => {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(4.2, 11.5, 4.8), basaltMat);
+    leg.position.set(px, 5.75, 2.5);
+    leg.castShadow = true;
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.25, 3.2, 12), basaltMat);
+    turret.position.set(px, 12.8, 2.5);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(1.2, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), heritageDark);
+    dome.position.set(px, 14.3, 2.5);
+    gateway.add(leg, turret, dome);
+  });
+  const archTop = new THREE.Mesh(new THREE.BoxGeometry(14.8, 3.6, 4.8), basaltMat);
+  archTop.position.set(0, 10.4, 2.5);
+  archTop.castShadow = true;
+  // Harbor Ferry Pier extending west into the Arabian Sea
+  const harborPier = new THREE.Mesh(new THREE.BoxGeometry(18, 0.65, 6.2), concretePierMat);
+  harborPier.position.set(-28, 0.6, 2.5);
+  const gwSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(8.4, 1.8),
+    new THREE.MeshBasicMaterial({
+      map: createLandmarkSignTexture('GATEWAY OF INDIA', 'Harbor Plaza & Public Outreach', '#F59E0B', maxAniso),
+    })
+  );
+  gwSign.position.set(0, 10.6, 5.05);
+  const gwBeacon = createBeaconRing('#F59E0B');
+  gwBeacon.position.set(0, 0.2, -7.8);
+  gateway.add(gwPlaza, archTop, harborPier, gwSign, gwBeacon);
+  clickableMeshes.push(archTop, gwBeacon, gwSign);
+  cityGroup.add(gateway);
+  addCollider(colliders, -23.2, 97.5, 2.3, 2.6);
+  addCollider(colliders, -12.8, 97.5, 2.3, 2.6);
+  zones.push({
+    id: 'zone_gateway_india',
+    position: new THREE.Vector3(-18, 0, 87.2),
+    radius: 5.0,
+    label: 'Gateway of India Waterfront',
+    subtitle: 'Public Manifesto Outreach & Mumbai Maritime Heritage (E)',
+    actionType: 'open_manifesto',
+  });
+
+  // 5. COASTAL VIP HELIPAD & PRESS BROADCAST HUB at (x: 56, z: 95)
+  const helipadHub = new THREE.Group();
+  helipadHub.position.set(56, 0, 95);
+  const padConcrete = new THREE.Mesh(new THREE.CylinderGeometry(9.5, 9.8, 0.28, 28), concretePierMat);
+  padConcrete.position.set(0, 0.14, 1.5);
+  padConcrete.receiveShadow = true;
+  const padMarkRing = new THREE.Mesh(
+    new THREE.RingGeometry(6.8, 7.6, 28),
+    new THREE.MeshBasicMaterial({ color: '#FACC15', side: THREE.DoubleSide })
+  );
+  padMarkRing.rotation.x = -Math.PI / 2;
+  padMarkRing.position.set(0, 0.3, 1.5);
+  const hLeft = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 5.4), new THREE.MeshBasicMaterial({ color: '#FACC15', side: THREE.DoubleSide }));
+  hLeft.rotation.x = -Math.PI / 2;
+  hLeft.position.set(-1.8, 0.3, 1.5);
+  const hRight = hLeft.clone();
+  hRight.position.x = 1.8;
+  const hMid = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.1), new THREE.MeshBasicMaterial({ color: '#FACC15', side: THREE.DoubleSide }));
+  hMid.rotation.x = -Math.PI / 2;
+  hMid.position.set(0, 0.3, 1.5);
+  const atcTower = new THREE.Mesh(new THREE.BoxGeometry(4.5, 11.5, 4.5), hqGlassMat);
+  atcTower.position.set(11.5, 5.75, 2.5);
+  atcTower.castShadow = true;
+  const atcCab = new THREE.Mesh(new THREE.BoxGeometry(5.8, 2.2, 5.8), techGlassMatSafe());
+  atcCab.position.set(11.5, 12.2, 2.5);
+  const heliBeacon = createBeaconRing('#38BDF8');
+  heliBeacon.position.set(0, 0.1, -9.5);
+  helipadHub.add(padConcrete, padMarkRing, hLeft, hRight, hMid, atcTower, atcCab, heliBeacon);
+  clickableMeshes.push(padConcrete, atcTower, heliBeacon);
+  cityGroup.add(helipadHub);
+  addCollider(colliders, 67.5, 97.5, 2.6, 2.6);
+  zones.push({
+    id: 'zone_vip_helipad',
+    position: new THREE.Vector3(56, 0, 85.5),
+    radius: 4.8,
+    label: 'Mumbai VIP Helipad & Press Tower',
+    subtitle: 'Media Center, Leader Comms & Aerial Chopper Hub (E)',
+    actionType: 'open_comms',
+  });
+
+  function techGlassMatSafe() {
+    return new THREE.MeshStandardMaterial({ color: '#0EA5E9', roughness: 0.16, metalness: 0.8 });
+  }
+
+  // =========================================================
+  // 8D. COMMERCIAL & RESIDENTIAL CITY BLOCKS + DISTANT SKYLINE
   // =========================================================
   const blockSpecs = [
-    { x: 18, z: -48, w: 16, h: 19, d: 14, base: '#94A3B8', win: '#0F172A' },
-    // Distant background skyline
-    { x: 92, z: -40, w: 18, h: 32, d: 18, base: '#64748B', win: '#0F172A' },
-    { x: 92, z: 0, w: 18, h: 26, d: 20, base: '#475569', win: '#0F172A' },
-    { x: 92, z: 42, w: 18, h: 28, d: 18, base: '#64748B', win: '#0F172A' },
-    { x: 12, z: 86, w: 24, h: 24, d: 16, base: '#475569', win: '#0F172A' },
-    { x: 50, z: 86, w: 22, h: 30, d: 16, base: '#64748B', win: '#0F172A' },
-    { x: 12, z: -86, w: 22, h: 26, d: 16, base: '#475569', win: '#0F172A' },
+    { x: 18, z: -50, w: 16, h: 19, d: 14, base: '#94A3B8', win: '#0F172A' },
+    { x: 92, z: -54, w: 16, h: 24, d: 16, base: '#64748B', win: '#0F172A' },
+    { x: 92, z: 50, w: 16, h: 22, d: 16, base: '#475569', win: '#0F172A' },
+    // Distant background skyline cleanly beyond new extended bounds
+    { x: 124, z: -55, w: 18, h: 34, d: 18, base: '#64748B', win: '#0F172A' },
+    { x: 124, z: 0, w: 18, h: 28, d: 20, base: '#475569', win: '#0F172A' },
+    { x: 124, z: 52, w: 18, h: 30, d: 18, base: '#64748B', win: '#0F172A' },
+    { x: 14, z: 126, w: 24, h: 26, d: 16, base: '#475569', win: '#0F172A' },
+    { x: 56, z: 126, w: 22, h: 32, d: 16, base: '#64748B', win: '#0F172A' },
+    { x: 14, z: -126, w: 22, h: 28, d: 16, base: '#475569', win: '#0F172A' },
+    { x: 56, z: -126, w: 22, h: 24, d: 16, base: '#64748B', win: '#0F172A' },
   ];
 
   blockSpecs.forEach((b) => {
@@ -690,18 +898,19 @@ export function buildMumbaiCivicDistrict(
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     cityGroup.add(mesh);
-    if (Math.abs(b.x) < 75 && Math.abs(b.z) < 70) {
+    if (Math.abs(b.x) < 108 && Math.abs(b.z) < 108) {
       addCollider(colliders, b.x, b.z, b.w / 2 + 0.4, b.d / 2 + 0.4);
     }
   });
 
   // =========================================================
-  // 9. INSTANCED PALM TREES & STREET LAMPS (Performance-Safe)
+  // 9. INSTANCED PALM TREES & STREET LAMPS (Extended City)
   // =========================================================
   const treeCoords: [number, number][] = [];
-  for (let z = -70; z <= 70; z += 14) {
-    treeCoords.push([-41, z]); // Marine Drive palms
-    if (Math.abs(z) > 10) treeCoords.push([-6, z]);
+  for (let z = -105; z <= 105; z += 15) {
+    treeCoords.push([-41, z]); // Marine Drive extended palms
+    if (Math.abs(z) > 10 && Math.abs(z) < 70) treeCoords.push([-6, z]);
+    if (Math.abs(z) < 65) treeCoords.push([81, z]);
   }
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 4.8, 7);
   const trunkMat = new THREE.MeshStandardMaterial({ color: '#6B4F35', roughness: 0.9 });
@@ -733,15 +942,20 @@ export function buildMumbaiCivicDistrict(
   crowns.castShadow = true;
   cityGroup.add(trunks, crowns);
 
-  // Street Lamps
+  // Street Lamps ("Queen's Necklace" Marine Drive & Extended Avenues)
   const lampCoords: [number, number][] = [];
-  for (let z = -60; z <= 60; z += 20) {
-    lampCoords.push([-28, z], [5.5, z], [32, z]);
+  for (let z = -100; z <= 100; z += 20) {
+    lampCoords.push([-40.2, z], [-28, z], [5.5, z], [32, z], [68, z]);
   }
   const poleGeo = new THREE.CylinderGeometry(0.08, 0.11, 4.5, 8);
   const poleMat = new THREE.MeshStandardMaterial({ color: '#1E293B', metalness: 0.7, roughness: 0.3 });
-  const bulbGeo = new THREE.SphereGeometry(0.24, 8, 8);
-  const bulbMat = new THREE.MeshBasicMaterial({ color: '#FDE68A' });
+  const bulbGeo = new THREE.SphereGeometry(0.28, 8, 8);
+  const bulbMat = new THREE.MeshStandardMaterial({
+    color: '#FEF3C7',
+    emissive: '#FBBF24',
+    emissiveIntensity: 0.4,
+    roughness: 0.2,
+  });
   const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampCoords.length);
   const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, lampCoords.length);
   lampCoords.forEach(([lx, lz], i) => {
@@ -800,7 +1014,6 @@ export function buildMumbaiCivicDistrict(
     return grp;
   };
 
-  const concretePierMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.72, metalness: 0.08 });
   const infraRoadMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.85, metalness: 0.05 });
   const aquaMetroMat = new THREE.MeshStandardMaterial({ color: '#0EA5E9', roughness: 0.25, metalness: 0.5 });
   const metroBodyMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.22, metalness: 0.45 });
@@ -1055,6 +1268,11 @@ export function buildMumbaiCivicDistrict(
     cctvLedMats.forEach((m) => m.color.set(cctvActive ? '#22C55E' : '#EF4444'));
   };
 
+  const setNightLightingFactor = (nightFactor: number) => {
+    bulbMat.emissiveIntensity = 0.35 + nightFactor * 2.6;
+    warmGlassMat.emissiveIntensity = 0.25 + nightFactor * 1.45;
+  };
+
   return {
     cityGroup,
     colliders,
@@ -1067,6 +1285,7 @@ export function buildMumbaiCivicDistrict(
     infrastructureNodes,
     metroTrainGroup,
     setCompoundSecurityVisuals,
+    setNightLightingFactor,
   };
 }
 

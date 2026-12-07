@@ -23,7 +23,10 @@ export type HumanActionMode =
   | 'player_fight'
   | 'knocked_down'
   | 'handcuffed'
-  | 'treat_patient';
+  | 'treat_patient'
+  | 'aim_gun'
+  | 'fire_gun'
+  | 'warning_shot';
 
 export interface HumanRig {
   group: THREE.Group;
@@ -40,6 +43,9 @@ export interface HumanRig {
   headGroup: THREE.Group;
   scarfMesh?: THREE.Mesh;
   lathiMesh?: THREE.Mesh;
+  gunGroup?: THREE.Group;
+  muzzleFlash?: THREE.Mesh;
+  holsteredGunMesh?: THREE.Mesh;
   shieldMesh?: THREE.Group;
   helmetMesh?: THREE.Group;
   placardGroup?: THREE.Group;
@@ -282,6 +288,11 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
       scarfMesh.position.set(0.14, 0.26, 0.01);
       torsoGroup.add(scarfMesh);
     }
+
+    // Concealed/VIP tactical hip belt & holster for Main Leader sidearm
+    const vipHolster = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.13, 0.085), leatherBlackMat);
+    vipHolster.position.set(0.22, -0.02, 0.02);
+    torsoGroup.add(vipHolster);
   } else if (archetype === 'police_officer') {
     // Black tie, metallic silver badge, tactical belt, holster, baton (Image 2)
     const tie = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.34, 0.02), leatherBlackMat);
@@ -484,6 +495,82 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     lathiMesh.position.set(0, -0.28, 0.34);
     lathiMesh.castShadow = true;
     rightArm.elbowPivot.add(lathiMesh);
+  }
+
+  let gunGroup: THREE.Group | undefined;
+  let muzzleFlash: THREE.Mesh | undefined;
+  let holsteredGunMesh: THREE.Mesh | undefined;
+
+  if (archetype === 'police_officer' || archetype === 'main_leader' || archetype === 'military_soldier') {
+    const gunSteelMat = getCachedMaterial(mc, 'gunSteel', () =>
+      new THREE.MeshStandardMaterial({ color: '#1F2937', roughness: 0.26, metalness: 0.85 })
+    );
+    const gripMat = getCachedMaterial(mc, 'gunGrip', () =>
+      new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.72, metalness: 0.1 })
+    );
+    const flashMat = new THREE.MeshBasicMaterial({
+      color: '#FDE047',
+      transparent: true,
+      opacity: 0.92,
+    });
+
+    if (archetype === 'military_soldier') {
+      // Tactical Service Carbine / Assault Rifle
+      gunGroup = new THREE.Group();
+      const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.09, 0.38), gunSteelMat);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.36, 8), gunSteelMat);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.02, 0.34);
+      const stock = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.08, 0.22), gripMat);
+      stock.position.set(0, -0.01, -0.27);
+      const mag = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.14, 0.065), gripMat);
+      mag.position.set(0, -0.09, 0.06);
+      mag.rotation.x = 0.22;
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.09, 0.045), gripMat);
+      grip.position.set(0, -0.075, -0.09);
+      grip.rotation.x = -0.25;
+      const optic = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.045, 0.1), gunSteelMat);
+      optic.position.set(0, 0.065, 0.02);
+
+      muzzleFlash = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 6), flashMat);
+      muzzleFlash.rotation.x = Math.PI / 2;
+      muzzleFlash.position.set(0, 0.02, 0.62);
+      muzzleFlash.visible = false;
+
+      gunGroup.add(receiver, barrel, stock, mag, grip, optic, muzzleFlash);
+      gunGroup.position.set(0, -0.25, 0.16);
+      gunGroup.visible = true;
+      rightArm.elbowPivot.add(gunGroup);
+    } else {
+      // 9mm Service Semi-Auto Pistol (Police & VIP Licensed Sidearm)
+      gunGroup = new THREE.Group();
+      const slide = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.048, 0.21), gunSteelMat);
+      slide.position.set(0, 0.024, 0.075);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.026, 0.17), gripMat);
+      frame.position.set(0, -0.005, 0.06);
+      const barrelTip = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.04, 8), gunSteelMat);
+      barrelTip.rotation.x = Math.PI / 2;
+      barrelTip.position.set(0, 0.024, 0.19);
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.095, 0.045), gripMat);
+      grip.position.set(0, -0.055, -0.005);
+      grip.rotation.x = -0.22;
+
+      muzzleFlash = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.19, 6), flashMat);
+      muzzleFlash.rotation.x = Math.PI / 2;
+      muzzleFlash.position.set(0, 0.024, 0.28);
+      muzzleFlash.visible = false;
+
+      gunGroup.add(slide, frame, barrelTip, grip, muzzleFlash);
+      gunGroup.position.set(0, -0.26, 0.04);
+      gunGroup.visible = false;
+      rightArm.elbowPivot.add(gunGroup);
+
+      // Visible grip inside hip holster when holstered
+      holsteredGunMesh = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.09, 0.055), gunSteelMat);
+      holsteredGunMesh.position.set(archetype === 'police_officer' ? -0.22 : 0.22, 0.04, 0.02);
+      holsteredGunMesh.rotation.x = -0.35;
+      torsoGroup.add(holsteredGunMesh);
+    }
   }
 
   let shieldMesh: THREE.Group | undefined;
@@ -743,6 +830,9 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     headGroup,
     scarfMesh,
     lathiMesh,
+    gunGroup,
+    muzzleFlash,
+    holsteredGunMesh,
     shieldMesh,
     helmetMesh,
     placardGroup,
@@ -750,6 +840,18 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
     handcuffGroup,
     archetype,
   };
+}
+
+export function setCharacterArmed(rig: HumanRig, armed: boolean): void {
+  if (rig.gunGroup) {
+    rig.gunGroup.visible = armed || rig.archetype === 'military_soldier';
+  }
+  if (rig.holsteredGunMesh) {
+    rig.holsteredGunMesh.visible = !armed;
+  }
+  if (rig.lathiMesh && rig.archetype === 'police_officer') {
+    rig.lathiMesh.visible = !armed;
+  }
 }
 
 export function setPoliceRiotGear(rig: HumanRig, showShield: boolean, showHelmet: boolean): void {
@@ -908,6 +1010,41 @@ export function animateHumanRig(
     return;
   }
 
+  if (mode === 'aim_gun' || mode === 'fire_gun' || mode === 'warning_shot') {
+    const isMoving = speedNormalized > 0.08;
+    const cycle = time * 8.5 + phaseOffset;
+    const stride = isMoving ? Math.sin(cycle) * Math.min(0.45, speedNormalized * 0.42) : 0;
+    rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, stride, dampFactor);
+    rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -stride, dampFactor);
+    rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, isMoving ? Math.max(0, -Math.cos(cycle)) * 0.48 : 0.14, dampFactor);
+    rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, isMoving ? Math.max(0, Math.cos(cycle)) * 0.48 : 0.12, dampFactor);
+    rig.hipGroup.position.y = 0.86 + (isMoving ? Math.abs(Math.sin(cycle)) * 0.024 : 0);
+
+    const recoil = mode === 'fire_gun' ? -0.32 : 0;
+    if (mode === 'warning_shot') {
+      // Arm raised firing warning shot upward into air
+      rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, -0.08, dampFactor);
+      rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -2.72, dampFactor);
+      rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.1, dampFactor);
+      rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.12, dampFactor);
+      rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.45, dampFactor);
+      rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.65, dampFactor);
+    } else {
+      // Tactical two-hand / braced forward aim stance
+      rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, mode === 'fire_gun' ? -0.05 : 0.06, dampFactor);
+      rig.torsoGroup.rotation.y = THREE.MathUtils.lerp(rig.torsoGroup.rotation.y, 0.14, dampFactor);
+      rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -1.52 + recoil, dampFactor);
+      rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, 0.14, dampFactor);
+      rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.08 + recoil * 0.4, dampFactor);
+      rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0, dampFactor);
+      rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -1.28 + recoil * 0.5, dampFactor);
+      rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, -0.28, dampFactor);
+      rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.58, dampFactor);
+      rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, -0.25, dampFactor);
+    }
+    return;
+  }
+
   if (speedNormalized > 0.06 || mode === 'flee') {
     const effSpeed = mode === 'flee' ? Math.max(1.55, speedNormalized) : speedNormalized;
     const strideFreq = effSpeed > 1.2 ? 11.5 : 8.5;
@@ -954,7 +1091,17 @@ export function animateHumanRig(
       rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.45, dampFactor);
       rig.torsoGroup.rotation.x = THREE.MathUtils.lerp(rig.torsoGroup.rotation.x, 0.08 + chant * 0.05, dampFactor);
     } else if (mode === 'guard') {
-      if (rig.lathiMesh) {
+      if (rig.gunGroup?.visible && rig.archetype === 'military_soldier') {
+        // Hold tactical carbine across chest at low-ready
+        rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.95, dampFactor);
+        rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.92, dampFactor);
+        rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.12, dampFactor);
+        rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.1, dampFactor);
+        rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.75, dampFactor);
+        rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.72, dampFactor);
+        rig.leftElbow.rotation.z = THREE.MathUtils.lerp(rig.leftElbow.rotation.z, -0.45, dampFactor);
+        rig.rightElbow.rotation.z = THREE.MathUtils.lerp(rig.rightElbow.rotation.z, 0.55, dampFactor);
+      } else if (rig.lathiMesh && rig.lathiMesh.visible) {
         // Hold wooden lathi horizontally across forward chest/barricade level to block crowd without swinging/hitting!
         rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -1.05, dampFactor);
         rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -1.05, dampFactor);

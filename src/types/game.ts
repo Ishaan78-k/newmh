@@ -788,6 +788,10 @@ export interface InternalPositionVoteResult {
   summary: string;
 }
 
+export type VipVehicleType = 'vip_suv' | 'cm_limo' | 'campaign_rath' | 'armored_apc';
+
+export type TimeOfDayMode = 'day' | 'sunset' | 'night';
+
 export interface WorldMapSnapshot {
   playerX: number;
   playerZ: number;
@@ -800,6 +804,16 @@ export interface WorldMapSnapshot {
   policePositions: Array<{ x: number; z: number }>;
   militaryPositions: Array<{ x: number; z: number }>;
   protesterPositions: Array<{ x: number; z: number; personality?: CrowdPersonality }>;
+  trafficPositions?: Array<{ x: number; z: number; kind: string }>;
+  heliX?: number;
+  heliZ?: number;
+  speedKmh?: number;
+  vipVehicleType?: VipVehicleType;
+  timeOfDay?: TimeOfDayMode;
+  sirenActive?: boolean;
+  roadshowActive?: boolean;
+  aerialCamActive?: boolean;
+  playerArmed?: boolean;
   perimeterRadiusM: PerimeterSizeM;
 }
 
@@ -867,6 +881,8 @@ export interface GameState {
   loans: PartyLoan[];
   internalVoteHistory: InternalPositionVoteResult[];
   worldZone: WorldZone;
+  vipVehicleType?: VipVehicleType;
+  timeOfDay?: TimeOfDayMode;
 }
 
 export interface SaveSlotMetadata {

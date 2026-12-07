@@ -504,4 +504,38 @@ export function createMaharashtraWallMapTexture(maxAniso: number, partyShortName
   return setupCanvasTexture(canvas, maxAniso, 1, 1);
 }
 
+export function createBestBusSignTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.fillStyle = '#FACC15';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('BEST 101 · COLABA', 128, 40);
+  return setupCanvasTexture(canvas, maxAniso, 1, 1);
+}
+
+export function createPressVanLiveryTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillRect(0, 0, 256, 128);
+  ctx.fillStyle = '#1D4ED8';
+  ctx.fillRect(0, 0, 256, 26);
+  ctx.fillStyle = '#DC2626';
+  ctx.fillRect(0, 96, 256, 32);
+  ctx.fillStyle = '#0F172A';
+  ctx.font = 'bold 26px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('MUMBAI LIVE', 128, 68);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillText('OB NEWS UNIT', 128, 117);
+  return setupCanvasTexture(canvas, maxAniso, 1, 1);
+}
 

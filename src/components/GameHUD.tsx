@@ -4,13 +4,16 @@ import {
   Banknote,
   Building,
   Building2,
+  Camera,
   Car,
   ChevronDown,
   ChevronUp,
+  Crosshair,
   Crown,
   Eye,
   Flame,
   Gamepad2,
+  Gauge,
   Gavel,
   Handshake,
   Home,
@@ -19,6 +22,7 @@ import {
   MapPin,
   Megaphone,
   MessageSquare,
+  Moon,
   Newspaper,
   Pause,
   PhoneCall,
@@ -28,6 +32,9 @@ import {
   Scale,
   Shield,
   ShieldAlert,
+  Siren,
+  Sun,
+  Sunset,
   TrendingUp,
   UserPlus,
   Users,
@@ -44,6 +51,8 @@ import {
   InteractiveTargetInfo,
   PoliceResponseLevel,
   ProtestLocationId,
+  TimeOfDayMode,
+  VipVehicleType,
   WorldMapSnapshot,
 } from '../types/game';
 import { PartySymbolIcon } from './PartyVisuals';
@@ -74,6 +83,11 @@ interface GameHUDProps {
   inVehicle: boolean;
   vehicleTransitioning?: 'entering' | 'exiting' | null;
   convoyActive: boolean;
+  vipVehicleType: VipVehicleType;
+  timeOfDay: TimeOfDayMode;
+  sirenActive: boolean;
+  roadshowActive: boolean;
+  aerialCamActive: boolean;
   touchControlsEnabled: boolean;
   onToggleTouchControls: () => void;
   onTouchMove: (x: number, y: number, sprint?: boolean) => void;
@@ -85,6 +99,12 @@ interface GameHUDProps {
   onToggleWorldZone: () => void;
   onToggleVehicle: () => void;
   onToggleConvoy: () => void;
+  onSelectVipVehicle: (variant: VipVehicleType) => void;
+  onCycleTimeOfDay: () => void;
+  onTriggerHorn: () => void;
+  onToggleSiren: () => void;
+  onToggleRoadshow: () => void;
+  onToggleAerialCam: () => void;
   onTeleportLandmark: (zoneId: string) => void;
   onInteractTarget: (target: InteractiveTargetInfo) => void;
   onCallPolice: () => void;
@@ -96,6 +116,9 @@ interface GameHUDProps {
   onFocusProtest: (location: ProtestLocationId, surroundCar?: boolean) => void;
   onTriggerControversialOrder: () => void;
   onTriggerFight: () => void;
+  playerArmed: boolean;
+  onToggleWeapon: () => void;
+  onFireWeapon: () => void;
   onSubmitResignation: () => void;
   arrestSequenceInfo?: {
     active: boolean;
@@ -107,6 +130,13 @@ interface GameHUDProps {
   onSkipArrestSequence?: () => void;
   toastMessage: string | null;
 }
+
+const VIP_VEHICLE_META: Array<{ id: VipVehicleType; label: string; short: string; tag: string }> = [
+  { id: 'vip_suv', label: 'VIP Flagship Thar SUV', short: 'VIP SUV', tag: '4 Guards + Flag' },
+  { id: 'cm_limo', label: 'CM Armored Luxury Sedan', short: 'CM Limo', tag: 'Fastest VIP Cruiser' },
+  { id: 'campaign_rath', label: 'Maharally Campaign Rath Bus', short: 'Rally Rath', tag: 'Open-Top Rally Deck' },
+  { id: 'armored_apc', label: 'Z+ Bulletproof Command APC', short: 'Z+ APC', tag: '6x6 Heavy Armor' },
+];
 
 const PROTEST_LOC_NAMES: Record<ProtestLocationId, string> = {
   vidhan_bhavan: 'Vidhan Bhavan',
@@ -227,6 +257,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   inVehicle,
   vehicleTransitioning,
   convoyActive,
+  vipVehicleType,
+  timeOfDay,
+  sirenActive,
+  roadshowActive,
+  aerialCamActive,
   touchControlsEnabled,
   onToggleTouchControls,
   onTouchMove,
@@ -238,6 +273,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleWorldZone,
   onToggleVehicle,
   onToggleConvoy,
+  onSelectVipVehicle,
+  onCycleTimeOfDay,
+  onTriggerHorn,
+  onToggleSiren,
+  onToggleRoadshow,
+  onToggleAerialCam,
   onTeleportLandmark,
   onInteractTarget,
   onCallPolice,
@@ -249,6 +290,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onFocusProtest,
   onTriggerControversialOrder,
   onTriggerFight,
+  playerArmed,
+  onToggleWeapon,
+  onFireWeapon,
   onSubmitResignation,
   arrestSequenceInfo,
   onSkipArrestSequence,
@@ -256,6 +300,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [teleportOpen, setTeleportOpen] = useState(false);
+  const [garageOpen, setGarageOpen] = useState(false);
   const [showMinimap, setShowMinimap] = useState(true);
   const [joyOffset, setJoyOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
@@ -805,9 +850,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span className="hidden sm:inline">Locations</span>
               </button>
               {teleportOpen && (
-                <div className="absolute right-0 mt-2 w-64 bg-slate-950 border border-slate-800 rounded-xl p-2 shadow-2xl space-y-1 z-30">
-                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Mumbai Civic Landmarks</div>
+                <div className="absolute right-0 mt-2 w-68 max-h-[70vh] overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl p-2 shadow-2xl space-y-1 z-30">
+                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">Mumbai Extended Landmarks</div>
                   {[
+                    { id: 'zone_raj_bhavan', label: 'Raj Bhavan (Governor House)' },
+                    { id: 'zone_high_court', label: 'Bombay High Court' },
+                    { id: 'zone_bkc_summit', label: 'BKC Mega Convention Hall' },
+                    { id: 'zone_gateway_india', label: 'Gateway of India Waterfront' },
+                    { id: 'zone_vip_helipad', label: 'Coastal VIP Helipad & Press Tower' },
                     { id: 'zone_party_hq', label: `${playerParty.shortName} Party HQ` },
                     { id: 'zone_living_bungalow', label: 'Official Sea-View Living Bungalow' },
                     { id: 'zone_vidhan', label: 'Vidhan Bhavan (Assembly)' },
@@ -831,6 +881,75 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </div>
               )}
             </div>
+
+            {state.worldZone === 'mumbai_city' && (
+              <>
+                <div className="relative">
+                  <button
+                    onClick={() => setGarageOpen((v) => !v)}
+                    className="p-2 sm:px-2.5 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-sky-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    title="VIP Garage — Switch Flagship Vehicle (Shortcut: G)"
+                  >
+                    <Car className="w-4 h-4" />
+                    <span className="hidden md:inline">
+                      {VIP_VEHICLE_META.find((v) => v.id === vipVehicleType)?.short || 'Garage'}
+                    </span>
+                  </button>
+                  {garageOpen && (
+                    <div className="absolute right-0 mt-2 w-64 bg-slate-950 border border-slate-800 rounded-xl p-2 shadow-2xl space-y-1 z-30">
+                      <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">
+                        VIP Motorcade Garage (Key: G)
+                      </div>
+                      {VIP_VEHICLE_META.map((veh) => (
+                        <button
+                          key={veh.id}
+                          onClick={() => {
+                            onSelectVipVehicle(veh.id);
+                            setGarageOpen(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 cursor-pointer ${
+                            vipVehicleType === veh.id
+                              ? 'bg-sky-600/25 border border-sky-500/60 text-white font-semibold'
+                              : 'text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{veh.label}</span>
+                          <span className="text-[10px] text-amber-300 shrink-0">{veh.tag}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  onClick={onCycleTimeOfDay}
+                  className="p-2 sm:px-2.5 sm:py-2 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-amber-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  title="Switch Mumbai Time of Day (Day / Sunset / Night)"
+                >
+                  {timeOfDay === 'night' ? (
+                    <Moon className="w-4 h-4 text-sky-300" />
+                  ) : timeOfDay === 'sunset' ? (
+                    <Sunset className="w-4 h-4 text-orange-400" />
+                  ) : (
+                    <Sun className="w-4 h-4 text-amber-300" />
+                  )}
+                  <span className="hidden lg:inline capitalize">{timeOfDay}</span>
+                </button>
+
+                <button
+                  onClick={onToggleAerialCam}
+                  className={`p-2 sm:px-2.5 sm:py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    aerialCamActive
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-bold'
+                      : 'bg-slate-950/90 hover:bg-slate-800 border-slate-800 text-cyan-300'
+                  }`}
+                  title="VIP Helicopter Aerial Camera (Shortcut: C)"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span className="hidden lg:inline">Heli Cam</span>
+                </button>
+              </>
+            )}
 
             <button
               onClick={() => setShowMinimap((v) => !v)}
@@ -915,7 +1034,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {inVehicle && !activePanel && (
-          <div className="pointer-events-none bg-slate-950/90 border border-sky-500/50 rounded-lg px-3 sm:px-4 py-1.5 text-[11px] sm:text-xs text-sky-100 shadow-lg flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+          <div className="pointer-events-auto bg-slate-950/92 border border-sky-500/50 rounded-xl px-3 sm:px-4 py-1.5 text-[11px] sm:text-xs text-sky-100 shadow-lg flex flex-wrap items-center justify-center gap-2 sm:gap-3">
             {activeProtest?.surroundCar ? (
               <>
                 <span className="font-semibold text-rose-300">
@@ -927,8 +1046,45 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </>
             ) : (
               <>
-                <span className="font-semibold text-sky-300">VIP SUV Driving (4 Police Guards inside)</span>
-                <span className="hidden sm:inline text-slate-300">W/S Drive · A/D Steer · Shift Boost · F Exit Car</span>
+                <span className="font-bold text-amber-300 flex items-center gap-1 tabular-nums">
+                  <Gauge className="w-3.5 h-3.5 text-sky-400" />
+                  {mapSnapshot.speedKmh ?? 0} km/h
+                </span>
+                <span className="font-semibold text-sky-200">
+                  {VIP_VEHICLE_META.find((v) => v.id === vipVehicleType)?.short || 'VIP SUV'}
+                </span>
+                <button
+                  onClick={onTriggerHorn}
+                  className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-amber-300 cursor-pointer"
+                  title="VIP Horn (Key: H)"
+                >
+                  Horn (H)
+                </button>
+                <button
+                  onClick={onToggleSiren}
+                  className={`px-2 py-1 rounded border text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                    sirenActive
+                      ? 'bg-rose-600 border-rose-400 text-white'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-sky-300'
+                  }`}
+                  title="Escort Police Siren & Flashers (Key: L)"
+                >
+                  <Siren className="w-3 h-3" />
+                  {sirenActive ? 'Siren ON' : 'Siren'}
+                </button>
+                <button
+                  onClick={onToggleRoadshow}
+                  className={`px-2 py-1 rounded border text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                    roadshowActive
+                      ? 'bg-amber-500 border-amber-300 text-slate-950'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-emerald-300'
+                  }`}
+                  title="Drive past Mumbai landmarks for live Public Trust boosts (Key: R)"
+                >
+                  <Megaphone className="w-3 h-3" />
+                  {roadshowActive ? 'Roadshow ON' : 'Roadshow'}
+                </button>
+                <span className="hidden lg:inline text-slate-400">W/S Drive · A/D Steer · G Switch · F Exit</span>
               </>
             )}
           </div>
@@ -993,13 +1149,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
 
               {!inVehicle && state.worldZone === 'mumbai_city' ? (
-                <button
-                  onClick={onTriggerFight}
-                  className="min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl bg-slate-950/85 border border-rose-700/70 text-rose-300 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer"
-                >
-                  <Gavel className="w-4 h-4" />
-                  <span className="text-[9px]">Punch</span>
-                </button>
+                <>
+                  <button
+                    onClick={onTriggerFight}
+                    className="min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl bg-slate-950/85 border border-rose-700/70 text-rose-300 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer"
+                  >
+                    <Gavel className="w-4 h-4" />
+                    <span className="text-[9px]">Punch</span>
+                  </button>
+                  <button
+                    onClick={onToggleWeapon}
+                    className={`min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer ${
+                      playerArmed
+                        ? 'bg-amber-500 border-amber-200 text-slate-950'
+                        : 'bg-slate-950/85 border-slate-700 text-amber-300'
+                    }`}
+                  >
+                    <Crosshair className="w-4 h-4" />
+                    <span className="text-[9px]">{playerArmed ? 'Holster' : 'Gun'}</span>
+                  </button>
+                  <button
+                    onClick={onFireWeapon}
+                    className="min-w-[54px] min-h-[50px] px-3 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 border border-rose-300 text-white text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl active:scale-95 cursor-pointer"
+                  >
+                    <Flame className="w-4 h-4" />
+                    <span className="text-[9px]">Fire</span>
+                  </button>
+                </>
               ) : (
                 <button
                   onClick={onEnterBungalow}
@@ -1111,14 +1287,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </button>
 
             {!inVehicle && state.worldZone === 'mumbai_city' && (
-              <button
-                onClick={onTriggerFight}
-                className="px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium text-amber-300 hover:bg-amber-950/60 border border-amber-700/40 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                title="Throw street punch on foot (Q). Hitting a citizen sparks a Criminal Case, Protest & Forced Resignation!"
-              >
-                <Gavel className="w-3.5 h-3.5 text-amber-400" />
-                Fight (Q)
-              </button>
+              <>
+                <button
+                  onClick={onTriggerFight}
+                  className="px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium text-amber-300 hover:bg-amber-950/60 border border-amber-700/40 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Throw street punch on foot (Q). Hitting a citizen sparks a Criminal Case, Protest & Forced Resignation!"
+                >
+                  <Gavel className="w-3.5 h-3.5 text-amber-400" />
+                  Fight (Q)
+                </button>
+                <button
+                  onClick={onToggleWeapon}
+                  className={`px-3 py-2.5 sm:py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    playerArmed
+                      ? 'bg-amber-500 text-slate-950 font-bold border border-amber-300'
+                      : 'text-slate-200 hover:bg-slate-800 border border-slate-700/70'
+                  }`}
+                  title="Draw or holster licensed VIP sidearm (Shortcut: X). Police escort also draws pistols!"
+                >
+                  <Crosshair className={`w-3.5 h-3.5 ${playerArmed ? 'text-slate-950' : 'text-amber-400'}`} />
+                  {playerArmed ? 'Holster (X)' : 'Gun (X)'}
+                </button>
+                <button
+                  onClick={onFireWeapon}
+                  className="px-3 py-2.5 sm:py-2 rounded-lg text-xs font-bold text-white bg-rose-700 hover:bg-rose-600 border border-rose-400/60 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Fire VIP sidearm (Shortcut: V). Deter violent protesters or trigger excessive force charges if hitting citizens."
+                >
+                  <Flame className="w-3.5 h-3.5 text-amber-200" />
+                  Fire (V)
+                </button>
+              </>
             )}
 
             <button
