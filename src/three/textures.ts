@@ -539,3 +539,516 @@ export function createPressVanLiveryTexture(maxAniso: number): THREE.CanvasTextu
   return setupCanvasTexture(canvas, maxAniso, 1, 1);
 }
 
+// =========================================================================
+// PROCEDURAL NOISE, NORMAL, ROUGHNESS, AO & EMISSIVE PBR MAP GENERATORS
+// =========================================================================
+
+export interface PbrMapSet {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  aoMap: THREE.CanvasTexture;
+  emissiveMap?: THREE.CanvasTexture;
+}
+
+function hash2D(ix: number, iy: number, seed: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) | 0;
+  n = Math.imul(n, 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function tileableValueNoise(x: number, y: number, period: number, seed: number): number {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+
+  const x0 = ((xi % period) + period) % period;
+  const y0 = ((yi % period) + period) % period;
+  const x1 = (x0 + 1) % period;
+  const y1 = (y0 + 1) % period;
+
+  const n00 = hash2D(x0, y0, seed);
+  const n10 = hash2D(x1, y0, seed);
+  const n01 = hash2D(x0, y1, seed);
+  const n11 = hash2D(x1, y1, seed);
+
+  const nx0 = n00 + (n10 - n00) * u;
+  const nx1 = n01 + (n11 - n01) * u;
+  return nx0 + (nx1 - nx0) * v;
+}
+
+export function tileableFbm2D(
+  u: number,
+  v: number,
+  basePeriod = 4,
+  octaves = 4,
+  seed = 17
+): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    sum += tileableValueNoise(u * freq, v * freq, freq, seed + o * 31) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2;
+  }
+  return sum / Math.max(0.0001, norm);
+}
+
+function setupLinearDataTexture(
+  canvas: HTMLCanvasElement,
+  maxAniso: number,
+  repeatX = 1,
+  repeatY = 1
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = Math.min(8, Math.max(1, maxAniso));
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildNormalCanvasFromHeight(height: Float32Array, size: number, strength = 2.6): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+
+      const tl = height[ym * size + xm];
+      const tc = height[ym * size + x];
+      const tr = height[ym * size + xp];
+      const ml = height[y * size + xm];
+      const mr = height[y * size + xp];
+      const bl = height[yp * size + xm];
+      const bc = height[yp * size + x];
+      const br = height[yp * size + xp];
+
+      const dx = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * strength;
+      const dy = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1.0 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function buildGrayscaleCanvas(values: Float32Array, size: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  for (let i = 0; i < size * size; i++) {
+    const v = Math.max(0, Math.min(255, Math.round(values[i] * 255)));
+    const idx = i * 4;
+    data[idx] = v;
+    data[idx + 1] = v;
+    data[idx + 2] = v;
+    data[idx + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+export function createAsphaltPbrMaps(maxAniso: number, coastalWetness = 0.0): PbrMapSet {
+  const size = 256;
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  const ao = new Float32Array(size * size);
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const macro = tileableFbm2D(u, v, 4, 3, 11);
+      const grain = tileableFbm2D(u, v, 16, 3, 47);
+      const micro = hash2D(x, y, 101);
+      const h = macro * 0.35 + grain * 0.45 + micro * 0.2;
+
+      // Subtle polished tire wear lanes near u=0.28 and u=0.72
+      const laneL = Math.exp(-Math.pow((u - 0.28) / 0.11, 2));
+      const laneR = Math.exp(-Math.pow((u - 0.72) / 0.11, 2));
+      const wear = Math.min(1, laneL + laneR);
+
+      // Occasional damp coastal patch on Marine Drive
+      const puddleMask =
+        coastalWetness > 0
+          ? Math.max(0, Math.min(1, (macro - 0.56) * 4.5)) * coastalWetness
+          : 0;
+
+      const idx = y * size + x;
+      height[idx] = h * (1 - puddleMask * 0.8);
+      rough[idx] = Math.max(0.14, 0.86 - wear * 0.16 + (grain - 0.5) * 0.14 - puddleMask * 0.62);
+      ao[idx] = 0.72 + macro * 0.28 - (1 - grain) * 0.1;
+
+      const base = 34 + (macro - 0.5) * 14 + (grain - 0.5) * 18 + (micro - 0.5) * 10 - wear * 5 - puddleMask * 10;
+      const p = idx * 4;
+      data[p] = Math.max(16, Math.min(255, base));
+      data[p + 1] = Math.max(18, Math.min(255, base + 3));
+      data[p + 2] = Math.max(22, Math.min(255, base + 8 + puddleMask * 6));
+      data[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Road markings painted crisp atop asphalt
+  ctx.fillStyle = '#E2E8F0';
+  ctx.fillRect(124, 14, 8, 86);
+  ctx.fillRect(124, 146, 8, 86);
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(10, 0, 5, 256);
+  ctx.fillRect(241, 0, 5, 256);
+
+  // Smooth roughness slightly over painted lines
+  for (let y = 0; y < size; y++) {
+    for (let x = 10; x < 15; x++) rough[y * size + x] = 0.55;
+    for (let x = 241; x < 246; x++) rough[y * size + x] = 0.55;
+  }
+
+  return {
+    map: setupCanvasTexture(albedoCanvas, maxAniso, 1, 1),
+    normalMap: setupLinearDataTexture(buildNormalCanvasFromHeight(height, size, 2.2), maxAniso, 1, 1),
+    roughnessMap: setupLinearDataTexture(buildGrayscaleCanvas(rough, size), maxAniso, 1, 1),
+    aoMap: setupLinearDataTexture(buildGrayscaleCanvas(ao, size), maxAniso, 1, 1),
+  };
+}
+
+export function createPavementPbrMaps(maxAniso: number, repeatX = 12, repeatY = 12): PbrMapSet {
+  const size = 256;
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  const ao = new Float32Array(size * size);
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  const tiles = 8;
+  const tilePx = size / tiles;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const ty = Math.floor(y / tilePx);
+    const ly = y % tilePx;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const tx = Math.floor(x / tilePx);
+      const lx = x % tilePx;
+
+      const isSeam = lx < 2 || ly < 2 || lx > tilePx - 1 || ly > tilePx - 1;
+      const nearSeam = lx < 4 || ly < 4 || lx > tilePx - 3 || ly > tilePx - 3;
+      const tileVar = (hash2D(tx, ty, 33) - 0.5) * 0.08;
+      const n = tileableFbm2D(u, v, 8, 3, 29);
+
+      const idx = y * size + x;
+      height[idx] = isSeam ? 0.12 : 0.72 + (n - 0.5) * 0.25 + tileVar;
+      rough[idx] = isSeam ? 0.96 : Math.max(0.55, Math.min(0.95, 0.8 + (n - 0.5) * 0.18));
+      ao[idx] = isSeam ? 0.45 : nearSeam ? 0.78 : 0.88 + (n - 0.5) * 0.12;
+
+      const p = idx * 4;
+      const base = isSeam ? 115 : 186 + tileVar * 165 + (n - 0.5) * 26;
+      data[p] = Math.max(40, Math.min(255, base));
+      data[p + 1] = Math.max(40, Math.min(255, base - 7));
+      data[p + 2] = Math.max(40, Math.min(255, base - 16));
+      data[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  return {
+    map: setupCanvasTexture(albedoCanvas, maxAniso, repeatX, repeatY),
+    normalMap: setupLinearDataTexture(buildNormalCanvasFromHeight(height, size, 3.0), maxAniso, repeatX, repeatY),
+    roughnessMap: setupLinearDataTexture(buildGrayscaleCanvas(rough, size), maxAniso, repeatX, repeatY),
+    aoMap: setupLinearDataTexture(buildGrayscaleCanvas(ao, size), maxAniso, repeatX, repeatY),
+  };
+}
+
+export function createStonePbrMaps(
+  maxAniso: number,
+  baseHex: string,
+  repeatX = 2,
+  repeatY = 2
+): PbrMapSet {
+  const size = 256;
+  const baseColor = new THREE.Color(baseHex);
+  const br = baseColor.r * 255;
+  const bg = baseColor.g * 255;
+  const bb = baseColor.b * 255;
+
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  const ao = new Float32Array(size * size);
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const row = Math.floor(v * 8);
+    const rowFrac = (v * 8) - row;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const offset = (row % 2) * 0.5;
+      const colFrac = ((u * 4 + offset) % 1 + 1) % 1;
+      const seam = rowFrac < 0.06 || colFrac < 0.04;
+      const fbm = tileableFbm2D(u, v, 6, 4, 71);
+      const blockVar = (hash2D(Math.floor(u * 4 + offset), row, 91) - 0.5) * 0.14;
+
+      const idx = y * size + x;
+      height[idx] = seam ? 0.15 : 0.65 + (fbm - 0.5) * 0.35 + blockVar;
+      rough[idx] = seam ? 0.96 : 0.66 + (fbm - 0.5) * 0.25;
+      ao[idx] = seam ? 0.48 : 0.86 + (fbm - 0.5) * 0.16;
+
+      const mult = seam ? 0.62 : 0.94 + blockVar + (fbm - 0.5) * 0.22;
+      const p = idx * 4;
+      data[p] = Math.max(0, Math.min(255, br * mult));
+      data[p + 1] = Math.max(0, Math.min(255, bg * mult));
+      data[p + 2] = Math.max(0, Math.min(255, bb * mult));
+      data[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  return {
+    map: setupCanvasTexture(albedoCanvas, maxAniso, repeatX, repeatY),
+    normalMap: setupLinearDataTexture(buildNormalCanvasFromHeight(height, size, 3.2), maxAniso, repeatX, repeatY),
+    roughnessMap: setupLinearDataTexture(buildGrayscaleCanvas(rough, size), maxAniso, repeatX, repeatY),
+    aoMap: setupLinearDataTexture(buildGrayscaleCanvas(ao, size), maxAniso, repeatX, repeatY),
+  };
+}
+
+export function createGrassPbrMaps(maxAniso: number, repeatX = 4, repeatY = 4): PbrMapSet {
+  const size = 256;
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  const ao = new Float32Array(size * size);
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const patch = tileableFbm2D(u, v, 4, 3, 55);
+      const blade = tileableFbm2D(u, v, 24, 2, 123);
+      const idx = y * size + x;
+      height[idx] = patch * 0.4 + blade * 0.6;
+      rough[idx] = 0.85 + (1 - blade) * 0.12;
+      ao[idx] = 0.62 + blade * 0.38;
+
+      const p = idx * 4;
+      data[p] = Math.round(46 + patch * 32 + blade * 16);
+      data[p + 1] = Math.round(98 + patch * 44 + blade * 28);
+      data[p + 2] = Math.round(42 + patch * 20 + blade * 12);
+      data[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  return {
+    map: setupCanvasTexture(albedoCanvas, maxAniso, repeatX, repeatY),
+    normalMap: setupLinearDataTexture(buildNormalCanvasFromHeight(height, size, 2.5), maxAniso, repeatX, repeatY),
+    roughnessMap: setupLinearDataTexture(buildGrayscaleCanvas(rough, size), maxAniso, repeatX, repeatY),
+    aoMap: setupLinearDataTexture(buildGrayscaleCanvas(ao, size), maxAniso, repeatX, repeatY),
+  };
+}
+
+export function createFacadePbrMaps(
+  baseColor: string,
+  windowColor: string,
+  trimColor: string,
+  rows: number,
+  cols: number,
+  maxAniso: number,
+  seed = 13
+): PbrMapSet {
+  const size = 256;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+
+  const emissiveCanvas = document.createElement('canvas');
+  emissiveCanvas.width = size;
+  emissiveCanvas.height = size;
+  const eCtx = emissiveCanvas.getContext('2d')!;
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, size, size);
+
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  const ao = new Float32Array(size * size);
+  height.fill(0.75);
+  rough.fill(0.72);
+  ao.fill(0.95);
+
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle architectural plaster fBM noise tint overlay
+  const wallTint = ctx.getImageData(0, 0, size, size);
+  const wData = wallTint.data;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const n = tileableFbm2D(u, v, 8, 3, seed);
+      const delta = (n - 0.5) * 26;
+      const p = (y * size + x) * 4;
+      wData[p] = Math.max(0, Math.min(255, wData[p] + delta));
+      wData[p + 1] = Math.max(0, Math.min(255, wData[p + 1] + delta));
+      wData[p + 2] = Math.max(0, Math.min(255, wData[p + 2] + delta));
+      height[y * size + x] = 0.72 + (n - 0.5) * 0.16;
+    }
+  }
+  ctx.putImageData(wallTint, 0, 0);
+
+  const cellW = size / cols;
+  const cellH = size / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const cy = Math.floor(r * cellH);
+    ctx.fillStyle = trimColor;
+    ctx.fillRect(0, cy, size, 4);
+    for (let y = cy; y < Math.min(size, cy + 4); y++) {
+      for (let x = 0; x < size; x++) {
+        height[y * size + x] = 0.96;
+        rough[y * size + x] = 0.58;
+        ao[y * size + x] = 0.85;
+      }
+    }
+    for (let y = Math.min(size - 1, cy + 4); y < Math.min(size, cy + 8); y++) {
+      for (let x = 0; x < size; x++) ao[y * size + x] = 0.62;
+    }
+
+    for (let c = 0; c < cols; c++) {
+      const wx = Math.floor(c * cellW + cellW * 0.2);
+      const wy = Math.floor(r * cellH + cellH * 0.22);
+      const ww = Math.floor(cellW * 0.6);
+      const wh = Math.floor(cellH * 0.56);
+
+      ctx.fillStyle = windowColor;
+      ctx.fillRect(wx, wy, ww, wh);
+      // Window frame & glass sheen diagonal
+      ctx.strokeStyle = trimColor;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(wx, wy, ww, wh);
+      ctx.fillStyle = 'rgba(210, 232, 255, 0.22)';
+      ctx.fillRect(wx + 2, wy + 2, ww * 0.36, wh - 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.fillRect(wx + ww * 0.5, wy + 2, 2, wh - 4);
+
+      for (let y = wy; y < Math.min(size, wy + wh); y++) {
+        for (let x = wx; x < Math.min(size, wx + ww); x++) {
+          height[y * size + x] = 0.22;
+          rough[y * size + x] = 0.12;
+          ao[y * size + x] = 0.65;
+        }
+      }
+
+      // Deterministic lit windows for warm Mumbai night skyline!
+      const litRoll = hash2D(c, r, seed * 7 + 5);
+      if (litRoll > 0.38) {
+        const hueWarm = litRoll > 0.72 ? '#FDE68A' : litRoll > 0.52 ? '#F59E0B' : '#BAE6FD';
+        eCtx.fillStyle = hueWarm;
+        eCtx.globalAlpha = 0.5 + (litRoll - 0.38) * 0.8;
+        eCtx.fillRect(wx + 2, wy + 2, Math.max(2, ww - 4), Math.max(2, wh - 4));
+        eCtx.globalAlpha = 1;
+      }
+    }
+  }
+
+  return {
+    map: setupCanvasTexture(albedoCanvas, maxAniso, 1, 1),
+    normalMap: setupLinearDataTexture(buildNormalCanvasFromHeight(height, size, 3.4), maxAniso, 1, 1),
+    roughnessMap: setupLinearDataTexture(buildGrayscaleCanvas(rough, size), maxAniso, 1, 1),
+    aoMap: setupLinearDataTexture(buildGrayscaleCanvas(ao, size), maxAniso, 1, 1),
+    emissiveMap: setupCanvasTexture(emissiveCanvas, maxAniso, 1, 1),
+  };
+}
+
+export function createKhadiPbrMaps(maxAniso: number): {
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const size = 128;
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const warp = Math.sin(x * 1.4) * 0.5 + 0.5;
+      const weft = Math.sin(y * 1.4) * 0.5 + 0.5;
+      const checker = ((Math.floor(x / 2) + Math.floor(y / 2)) & 1) === 0 ? warp : weft;
+      const micro = hash2D(x, y, 211) * 0.16;
+      const idx = y * size + x;
+      height[idx] = 0.35 + checker * 0.49 + micro;
+      rough[idx] = 0.78 + (1 - checker) * 0.18;
+    }
+  }
+  return {
+    normalMap: setupLinearDataTexture(buildNormalCanvasFromHeight(height, size, 1.9), maxAniso, 3, 3),
+    roughnessMap: setupLinearDataTexture(buildGrayscaleCanvas(rough, size), maxAniso, 3, 3),
+  };
+}
+
+export function createSoftParticleTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, 'rgba(255,255,255,1.0)');
+  grad.addColorStop(0.32, 'rgba(255,255,255,0.68)');
+  grad.addColorStop(0.7, 'rgba(255,255,255,0.16)');
+  grad.addColorStop(1, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}

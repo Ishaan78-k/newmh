@@ -1,17 +1,34 @@
 import * as THREE from 'three';
 import { InfrastructureProjectId, InfrastructureProjectStatus } from '../types/game';
 import {
-  createFacadeTexture,
+  createAsphaltPbrMaps,
+  createFacadePbrMaps,
+  createGrassPbrMaps,
   createLandmarkSignTexture,
   createMaharashtraWallMapTexture,
   createMarbleTileTexture,
   createPartyBannerTexture,
+  createPavementPbrMaps,
   createPersianRugTexture,
+  createStonePbrMaps,
   createWarRoomScreenTexture,
   createWoodParquetTexture,
+  PbrMapSet,
 } from './textures';
 
 import { InteractiveTargetInfo } from '../types/game';
+
+export interface SeaShaderUniforms {
+  uTime: { value: number };
+  uSunDir: { value: THREE.Vector3 };
+  uSunColor: { value: THREE.Color };
+  uSkyTop: { value: THREE.Color };
+  uSkyHorizon: { value: THREE.Color };
+  uDeepColor: { value: THREE.Color };
+  uShallowColor: { value: THREE.Color };
+  uFogColor: { value: THREE.Color };
+  uFogDensity: { value: number };
+}
 
 export interface BuildingCollider {
   minX: number;
@@ -43,8 +60,8 @@ export interface CityBuildResult {
   clickableMeshes: THREE.Object3D[];
   partyBannerMat: THREE.MeshStandardMaterial;
   partyTrimMat: THREE.MeshStandardMaterial;
-  seaMaterial: THREE.MeshStandardMaterial;
-  seaUniforms: { uTime: { value: number } };
+  seaMaterial: THREE.ShaderMaterial;
+  seaUniforms: SeaShaderUniforms;
   infraNodes?: never;
   infrastructureNodes: Record<InfrastructureProjectId, InfraNodePair>;
   metroTrainGroup: THREE.Group;
@@ -84,60 +101,353 @@ export function buildMumbaiCivicDistrict(
   const colliders: BuildingCollider[] = [];
   const zones: InteractiveZonePoint[] = [];
   const clickableMeshes: THREE.Object3D[] = [];
+  const facadeEmissiveMats: THREE.MeshStandardMaterial[] = [];
 
-  // 1. Continuous Ground & Coastal Marine Drive Base
+  const attachUv2 = (geo: THREE.BufferGeometry) => {
+    const uv = geo.attributes.uv;
+    if (uv && !geo.attributes.uv1) {
+      geo.setAttribute('uv1', uv);
+    }
+    if (uv && !geo.attributes.uv2) {
+      geo.setAttribute('uv2', uv);
+    }
+    return geo;
+  };
+
+  const makeFacadePbrMat = (
+    pbr: PbrMapSet,
+    roughness = 0.72,
+    metalness = 0.14
+  ): THREE.MeshStandardMaterial => {
+    const mat = new THREE.MeshStandardMaterial({
+      map: pbr.map,
+      normalMap: pbr.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: pbr.roughnessMap,
+      aoMap: pbr.aoMap,
+      aoMapIntensity: 0.72,
+      emissive: '#FFE8B6',
+      emissiveMap: pbr.emissiveMap,
+      emissiveIntensity: 0.04,
+      roughness,
+      metalness,
+    });
+    facadeEmissiveMats.push(mat);
+    return mat;
+  };
+
+  // Shared Procedural PBR Map Sets (zero external assets!)
+  const pavementPbr = createPavementPbrMaps(maxAniso, 22, 22);
+  const asphaltPbr = createAsphaltPbrMaps(maxAniso, 0.0);
+  const marineRoadPbr = createAsphaltPbrMaps(maxAniso, 0.68);
+  const stonePbr = createStonePbrMaps(maxAniso, '#C9A87C', 2, 2);
+  const seaWallPbr = createStonePbrMaps(maxAniso, '#A8A29E', 1, 24);
+  const grassPbr = createGrassPbrMaps(maxAniso, 5, 4);
+
+  // Silence unused parameter lint while honoring signature
+  void pavementTex;
+  void asphaltTex;
+
+  // 1. Continuous Ground & Coastal Marine Drive Base (PBR normal + roughness + AO)
   const groundMat = new THREE.MeshStandardMaterial({
-    map: pavementTex,
-    color: '#D6D1C7',
-    roughness: 0.88,
+    map: pavementPbr.map,
+    normalMap: pavementPbr.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughnessMap: pavementPbr.roughnessMap,
+    aoMap: pavementPbr.aoMap,
+    aoMapIntensity: 0.65,
+    color: '#D9D3C7',
+    roughness: 1.0,
     metalness: 0.04,
   });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(440, 440), groundMat);
+  const groundGeo = attachUv2(new THREE.PlaneGeometry(440, 440));
+  const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   cityGroup.add(ground);
 
-  // Arabian Sea to the West (x < -46)
-  const seaUniforms = { uTime: { value: 0 } };
-  const seaMat = new THREE.MeshStandardMaterial({
-    color: '#0D4F6B',
-    roughness: 0.22,
-    metalness: 0.65,
-  });
-  seaMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = seaUniforms.uTime;
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <common>',
-      '#include <common>\nuniform float uTime;'
-    );
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      `#include <begin_vertex>
-       transformed.z += sin(transformed.x * 0.22 + uTime * 1.4) * 0.22 + cos(transformed.y * 0.18 + uTime * 1.1) * 0.18;`
-    );
+  // =========================================================
+  // CUSTOM GLSL ARABIAN SEA WATER SHADER (Waves + Fresnel + Sun Path + Foam)
+  // =========================================================
+  const seaUniforms: SeaShaderUniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: new THREE.Vector3(0.55, 0.68, 0.42).normalize() },
+    uSunColor: { value: new THREE.Color('#FFF2CC') },
+    uSkyTop: { value: new THREE.Color('#2B6CB0') },
+    uSkyHorizon: { value: new THREE.Color('#CBE0F5') },
+    uDeepColor: { value: new THREE.Color('#07334A') },
+    uShallowColor: { value: new THREE.Color('#137A8A') },
+    uFogColor: { value: new THREE.Color('#C7DCF0') },
+    uFogDensity: { value: 0.0044 },
   };
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(260, 460, 48, 48), seaMat);
+
+  const seaMat = new THREE.ShaderMaterial({
+    uniforms: seaUniforms as unknown as Record<string, THREE.IUniform>,
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      varying float vWaveHeight;
+
+      float waveHeight(vec2 p, float t) {
+        float w1 = sin(p.x * 0.24 + t * 1.35 + p.y * 0.06) * 0.24;
+        float w2 = cos(p.y * 0.19 - t * 1.05 + p.x * 0.11) * 0.19;
+        float w3 = sin((p.x * 0.46 + p.y * 0.34) + t * 2.1) * 0.09;
+        float w4 = cos((p.x * 0.78 - p.y * 0.62) + t * 2.8) * 0.045;
+        return w1 + w2 + w3 + w4;
+      }
+
+      void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        float h = waveHeight(worldPos.xz, uTime);
+        worldPos.y += h;
+        vWorldPos = worldPos.xyz;
+        vWaveHeight = h;
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyTop;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uDeepColor;
+      uniform vec3 uShallowColor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+
+      varying vec3 vWorldPos;
+      varying float vWaveHeight;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      float waterField(vec2 p, float t) {
+        float h = sin(p.x * 0.24 + t * 1.35 + p.y * 0.06) * 0.24;
+        h += cos(p.y * 0.19 - t * 1.05 + p.x * 0.11) * 0.19;
+        h += (vnoise(p * 0.45 + vec2(t * 0.28, t * 0.12)) - 0.5) * 0.34;
+        h += (vnoise(p * 1.35 - vec2(t * 0.42, -t * 0.25)) - 0.5) * 0.14;
+        return h;
+      }
+
+      void main() {
+        vec2 xz = vWorldPos.xz;
+        float eps = 0.25;
+        float hc = waterField(xz, uTime);
+        float hx = waterField(xz + vec2(eps, 0.0), uTime);
+        float hz = waterField(xz + vec2(0.0, eps), uTime);
+        vec3 N = normalize(vec3(hc - hx, eps * 0.95, hc - hz));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 L = normalize(uSunDir);
+
+        // Fresnel reflection blend between deep Arabian Sea & procedural HDR sky
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+        fresnel = clamp(0.06 + fresnel * 0.88, 0.0, 1.0);
+
+        float shoreDist = max(0.0, -45.2 - vWorldPos.x);
+        float shallowMask = exp(-shoreDist * 0.055);
+        vec3 waterBody = mix(uDeepColor, uShallowColor, shallowMask * 0.82);
+
+        vec3 R = reflect(-V, N);
+        float skyGrad = clamp(R.y * 0.85 + 0.15, 0.0, 1.0);
+        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, pow(skyGrad, 0.6));
+
+        // Crisp sun specular glitter path over the Arabian Sea
+        vec3 H = normalize(L + V);
+        float specTight = pow(max(dot(N, H), 0.0), 220.0) * 2.4;
+        float specBroad = pow(max(dot(N, H), 0.0), 24.0) * 0.36;
+
+        vec3 col = mix(waterBody, skyRefl, fresnel * 0.78);
+        col += uSunColor * (specTight + specBroad);
+
+        // Subtle warm Queen's Necklace reflection shimmer along the shore!
+        float lampBand = exp(-shoreDist * 0.085);
+        float lampSpark = pow(max(0.0, sin(vWorldPos.z * 0.314 + hc * 4.0)), 6.0);
+        float nightHint = clamp(1.0 - dot(uSkyHorizon, vec3(0.333)), 0.0, 1.0);
+        col += vec3(1.0, 0.72, 0.25) * lampBand * (0.15 + lampSpark * 0.55) * nightHint;
+
+        // Animated Shoreline Foam along Marine Drive tetrapods & seawall
+        float foamNoise = vnoise(vec2(xz.x * 0.85 + uTime * 0.45, xz.y * 0.55));
+        float waveSurge = sin(uTime * 1.9 + xz.y * 0.14) * 1.4;
+        float shoreFoam = smoothstep(5.4 + waveSurge, 0.4, shoreDist + foamNoise * 2.8);
+        float crestFoam = smoothstep(0.24, 0.46, vWaveHeight + foamNoise * 0.14) * 0.35;
+        float foam = clamp(shoreFoam * 0.85 + crestFoam, 0.0, 1.0);
+        col = mix(col, mix(vec3(0.84, 0.93, 0.98), uSunColor, 0.18), foam);
+
+        // Match exponential scene fog seamlessly
+        float dist = length(cameraPosition - vWorldPos);
+        float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
+        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+  });
+
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(260, 460, 96, 128), seaMat);
   sea.rotation.x = -Math.PI / 2;
   sea.position.set(-175, -0.35, 0);
-  sea.receiveShadow = true;
   cityGroup.add(sea);
 
-  // Marine Drive Curved-Feel Promenade Wall & Tetrapods (extended z: -140..140)
-  const promenadeMat = new THREE.MeshStandardMaterial({ color: '#A8A29E', roughness: 0.78, metalness: 0.05 });
-  const seaWall = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.35, 280), promenadeMat);
+  // =========================================================
+  // MARINE DRIVE PROMENADE, ART DECO BALUSTRADE & INSTANCED TETRAPODS
+  // =========================================================
+  const promenadeMat = new THREE.MeshStandardMaterial({
+    map: seaWallPbr.map,
+    normalMap: seaWallPbr.normalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: seaWallPbr.roughnessMap,
+    aoMap: seaWallPbr.aoMap,
+    aoMapIntensity: 0.78,
+    color: '#BEB6A9',
+    roughness: 1.0,
+    metalness: 0.05,
+  });
+  const seaWall = new THREE.Mesh(attachUv2(new THREE.BoxGeometry(3.4, 1.35, 280)), promenadeMat);
   seaWall.position.set(-45, 0.55, 0);
   seaWall.castShadow = true;
   seaWall.receiveShadow = true;
   cityGroup.add(seaWall);
+
+  // Ornate Art Deco curved promenade top rail & bollards
+  const parapetRail = new THREE.Mesh(
+    new THREE.BoxGeometry(0.65, 0.28, 280),
+    new THREE.MeshStandardMaterial({ color: '#E7E0D4', roughness: 0.65, metalness: 0.05 })
+  );
+  parapetRail.position.set(-46.1, 1.36, 0);
+  parapetRail.castShadow = true;
+  cityGroup.add(parapetRail);
+
+  // Sidewalk walking promenade paving adjacent to Marine Drive
+  const walkSlab = new THREE.Mesh(
+    attachUv2(new THREE.BoxGeometry(5.6, 0.18, 260)),
+    new THREE.MeshStandardMaterial({
+      map: pavementPbr.map,
+      normalMap: pavementPbr.normalMap,
+      roughnessMap: pavementPbr.roughnessMap,
+      color: '#D5CBB8',
+      roughness: 0.92,
+    })
+  );
+  walkSlab.position.set(-42.0, 0.09, 0);
+  walkSlab.receiveShadow = true;
+  cityGroup.add(walkSlab);
+
+  // Iconic Marine Drive Concrete Tetrapods (Instanced 4-legged armor cluster along the seawall!)
+  const tetraLegGeo = new THREE.CylinderGeometry(0.32, 0.56, 2.25, 7);
+  tetraLegGeo.translate(0, 0.92, 0);
+  const tetraMat = new THREE.MeshStandardMaterial({
+    map: seaWallPbr.map,
+    normalMap: seaWallPbr.normalMap,
+    roughness: 0.88,
+    metalness: 0.04,
+    color: '#9C968B',
+  });
+  const tetraClusterCount = 96;
+  const tetraLegs = new THREE.InstancedMesh(tetraLegGeo, tetraMat, tetraClusterCount * 4);
+  const legDirs = [
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(0.94, -0.33, 0).normalize(),
+    new THREE.Vector3(-0.47, -0.33, 0.815).normalize(),
+    new THREE.Vector3(-0.47, -0.33, -0.815).normalize(),
+  ];
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const tmpPos = new THREE.Vector3();
+  const tmpScale = new THREE.Vector3();
+  const tmpQuatCluster = new THREE.Quaternion();
+  const tmpQuatLeg = new THREE.Quaternion();
+  const tmpEuler = new THREE.Euler();
+  const tmpMat = new THREE.Matrix4();
+  const tColor = new THREE.Color();
+
+  for (let i = 0; i < tetraClusterCount; i++) {
+    const z = -132 + (i / (tetraClusterCount - 1)) * 264 + ((i * 17) % 10 - 5) * 0.25;
+    const x = -47.6 - (i % 3) * 1.15 - ((i * 23) % 7) * 0.14;
+    const y = -0.15 + (i % 2) * 0.34;
+    const sc = 0.78 + ((i * 31) % 30) / 100;
+    tmpEuler.set(((i * 13) % 360) * 0.017, ((i * 47) % 360) * 0.017, ((i * 29) % 360) * 0.017);
+    tmpQuatCluster.setFromEuler(tmpEuler);
+    tmpPos.set(x, y, z);
+    tmpScale.setScalar(sc);
+    const shade = 0.76 + ((i * 19) % 24) / 100;
+    tColor.setRGB(shade * 1.0, shade * 0.98, shade * 0.94);
+
+    for (let l = 0; l < 4; l++) {
+      tmpQuatLeg.setFromUnitVectors(upVec, legDirs[l]);
+      tmpQuatLeg.premultiply(tmpQuatCluster);
+      tmpMat.compose(tmpPos, tmpQuatLeg, tmpScale);
+      const idx = i * 4 + l;
+      tetraLegs.setMatrixAt(idx, tmpMat);
+      tetraLegs.setColorAt(idx, tColor);
+    }
+  }
+  tetraLegs.computeBoundingSphere();
+  tetraLegs.castShadow = true;
+  tetraLegs.receiveShadow = true;
+  cityGroup.add(tetraLegs);
+
+  // Iconic Promenade Seating Benches facing the Arabian Sea
+  const benchMat = new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.75 });
+  const benchGeo = new THREE.BoxGeometry(0.62, 0.45, 2.2);
+  const benchCount = 24;
+  const benches = new THREE.InstancedMesh(benchGeo, benchMat, benchCount);
+  const benchDummy = new THREE.Object3D();
+  for (let i = 0; i < benchCount; i++) {
+    benchDummy.position.set(-43.2, 0.35, -110 + i * 9.5);
+    benchDummy.rotation.set(0, 0, 0);
+    benchDummy.scale.set(1, 1, 1);
+    benchDummy.updateMatrix();
+    benches.setMatrixAt(i, benchDummy.matrix);
+  }
+  benches.computeBoundingSphere();
+  benches.castShadow = true;
+  cityGroup.add(benches);
+
   addCollider(colliders, -45, 0, 2.2, 140);
 
-  // Marine Drive Boulevard & Extended Cross Streets (elevated y=0.025 to prevent z-fighting)
-  const makeRoad = (x: number, z: number, w: number, d: number, rotY = 0) => {
-    const texClone = asphaltTex.clone();
-    texClone.needsUpdate = true;
-    texClone.repeat.set(1, Math.max(1, Math.round(d / 16)));
-    const m = new THREE.MeshStandardMaterial({ map: texClone, roughness: 0.82, metalness: 0.06 });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d), m);
+  // Marine Drive Boulevard & Extended Cross Streets (PBR normal + roughness + AO!)
+  const makeRoad = (x: number, z: number, w: number, d: number, rotY = 0, coastal = false) => {
+    const src = coastal ? marineRoadPbr : asphaltPbr;
+    const repY = Math.max(1, Math.round(d / 16));
+    const mapC = src.map.clone();
+    mapC.repeat.set(1, repY);
+    mapC.needsUpdate = true;
+    const normC = src.normalMap.clone();
+    normC.repeat.set(1, repY);
+    normC.needsUpdate = true;
+    const roughC = src.roughnessMap.clone();
+    roughC.repeat.set(1, repY);
+    roughC.needsUpdate = true;
+    const aoC = src.aoMap.clone();
+    aoC.repeat.set(1, repY);
+    aoC.needsUpdate = true;
+
+    const m = new THREE.MeshStandardMaterial({
+      map: mapC,
+      normalMap: normC,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: roughC,
+      aoMap: aoC,
+      aoMapIntensity: 0.7,
+      roughness: 1.0,
+      metalness: coastal ? 0.14 : 0.08,
+    });
+    const mesh = new THREE.Mesh(attachUv2(new THREE.PlaneGeometry(w, d)), m);
     mesh.rotation.x = -Math.PI / 2;
     mesh.rotation.z = rotY;
     mesh.position.set(x, 0.025, z);
@@ -145,8 +455,8 @@ export function buildMumbaiCivicDistrict(
     cityGroup.add(mesh);
   };
 
-  // Main North-South Avenues (Marine Drive, Central Civic, Metro Express & East BKC Boulevard)
-  makeRoad(-34, 0, 11, 240);
+  // Main North-South Avenues (Marine Drive gets glossy wet coastal reflections!)
+  makeRoad(-34, 0, 11, 240, 0, true);
   makeRoad(0, 0, 10, 230);
   makeRoad(38, 0, 10, 230);
   makeRoad(74, 0, 10, 230);
@@ -172,11 +482,12 @@ export function buildMumbaiCivicDistrict(
   vbPlinth.receiveShadow = true;
   vidhan.add(vbPlinth);
 
-  const vbFacadeTex = createFacadeTexture('#F3EFE6', '#1E3A5F', '#D4CBB8', 4, 8, maxAniso);
-  const vbWingMat = new THREE.MeshStandardMaterial({ map: vbFacadeTex, roughness: 0.55, metalness: 0.06 });
-  const vbMain = new THREE.Mesh(new THREE.BoxGeometry(17, 7.5, 13), vbWingMat);
+  const vbFacadePbr = createFacadePbrMaps('#F3EFE6', '#1E3A5F', '#D4CBB8', 4, 8, maxAniso, 19);
+  const vbWingMat = makeFacadePbrMat(vbFacadePbr, 0.85, 0.14);
+  const vbMain = new THREE.Mesh(attachUv2(new THREE.BoxGeometry(17, 7.5, 13)), vbWingMat);
   vbMain.position.y = 5.15;
   vbMain.castShadow = true;
+  vbMain.receiveShadow = true;
   vidhan.add(vbMain);
 
   // Cylindrical Assembly Chamber & Grand Dome
@@ -230,13 +541,14 @@ export function buildMumbaiCivicDistrict(
   // =========================================================
   const mantralaya = new THREE.Group();
   mantralaya.position.set(-17, 0, 8);
-  const manTex = createFacadeTexture('#D6D3CD', '#1E293B', '#94A3B8', 6, 8, maxAniso);
+  const manPbr = createFacadePbrMaps('#D6D3CD', '#1E293B', '#94A3B8', 6, 8, maxAniso, 23);
   const manBody = new THREE.Mesh(
-    new THREE.BoxGeometry(18, 12.5, 11),
-    new THREE.MeshStandardMaterial({ map: manTex, roughness: 0.6, metalness: 0.12 })
+    attachUv2(new THREE.BoxGeometry(18, 12.5, 11)),
+    makeFacadePbrMat(manPbr, 0.88, 0.18)
   );
   manBody.position.y = 6.25;
   manBody.castShadow = true;
+  manBody.receiveShadow = true;
   mantralaya.add(manBody);
 
   // Horizontal modernist canopies
@@ -285,13 +597,14 @@ export function buildMumbaiCivicDistrict(
   hqPlinth.receiveShadow = true;
   partyHq.add(hqPlinth);
 
-  const hqFacade = createFacadeTexture('#F8FAFC', '#0F172A', primaryColor, 4, 6, maxAniso);
+  const hqPbr = createFacadePbrMaps('#F8FAFC', '#0F172A', primaryColor, 4, 6, maxAniso, 31);
   const hqBody = new THREE.Mesh(
-    new THREE.BoxGeometry(15, 9.2, 11.5),
-    new THREE.MeshStandardMaterial({ map: hqFacade, roughness: 0.5, metalness: 0.12 })
+    attachUv2(new THREE.BoxGeometry(15, 9.2, 11.5)),
+    makeFacadePbrMat(hqPbr, 0.78, 0.18)
   );
   hqBody.position.y = 5.5;
   hqBody.castShadow = true;
+  hqBody.receiveShadow = true;
   partyHq.add(hqBody);
 
   // Party Colored Crown & Portico
@@ -353,16 +666,26 @@ export function buildMumbaiCivicDistrict(
   // =========================================================
   const bmc = new THREE.Group();
   bmc.position.set(18, 0, 10);
-  const heritageStone = new THREE.MeshStandardMaterial({ color: '#C9A87C', roughness: 0.72, metalness: 0.06 });
+  const heritageStone = new THREE.MeshStandardMaterial({
+    map: stonePbr.map,
+    normalMap: stonePbr.normalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: stonePbr.roughnessMap,
+    aoMap: stonePbr.aoMap,
+    color: '#D4B48C',
+    roughness: 1.0,
+    metalness: 0.06,
+  });
   const heritageDark = new THREE.MeshStandardMaterial({ color: '#7C5E3C', roughness: 0.65, metalness: 0.08 });
-  const bmcFacade = createFacadeTexture('#D2B48C', '#292524', '#85603F', 4, 7, maxAniso);
+  const bmcPbr = createFacadePbrMaps('#D2B48C', '#292524', '#85603F', 4, 7, maxAniso, 41);
 
   const bmcBase = new THREE.Mesh(
-    new THREE.BoxGeometry(17, 7.8, 12),
-    new THREE.MeshStandardMaterial({ map: bmcFacade, roughness: 0.7, metalness: 0.06 })
+    attachUv2(new THREE.BoxGeometry(17, 7.8, 12)),
+    makeFacadePbrMat(bmcPbr, 0.92, 0.1)
   );
   bmcBase.position.y = 3.9;
   bmcBase.castShadow = true;
+  bmcBase.receiveShadow = true;
   bmc.add(bmcBase);
 
   // Central Clock Tower
@@ -420,13 +743,14 @@ export function buildMumbaiCivicDistrict(
   // =========================================================
   const station = new THREE.Group();
   station.position.set(56, 0, -12);
-  const stFacade = createFacadeTexture('#C79C72', '#1C1917', '#78350F', 3, 9, maxAniso);
+  const stPbr = createFacadePbrMaps('#C79C72', '#1C1917', '#78350F', 3, 9, maxAniso, 43);
   const stBody = new THREE.Mesh(
-    new THREE.BoxGeometry(16, 9, 26),
-    new THREE.MeshStandardMaterial({ map: stFacade, roughness: 0.72, metalness: 0.08 })
+    attachUv2(new THREE.BoxGeometry(16, 9, 26)),
+    makeFacadePbrMat(stPbr, 0.9, 0.12)
   );
   stBody.position.y = 4.5;
   stBody.castShadow = true;
+  stBody.receiveShadow = true;
   station.add(stBody);
 
   const stDome = new THREE.Mesh(new THREE.SphereGeometry(4.2, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), heritageDark);
@@ -449,8 +773,16 @@ export function buildMumbaiCivicDistrict(
   const maidan = new THREE.Group();
   maidan.position.set(20, 0, 46);
   const lawn = new THREE.Mesh(
-    new THREE.PlaneGeometry(36, 26),
-    new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.92, metalness: 0.02 })
+    attachUv2(new THREE.PlaneGeometry(36, 26)),
+    new THREE.MeshStandardMaterial({
+      map: grassPbr.map,
+      normalMap: grassPbr.normalMap,
+      roughnessMap: grassPbr.roughnessMap,
+      aoMap: grassPbr.aoMap,
+      color: '#5CA65F',
+      roughness: 1.0,
+      metalness: 0.02,
+    })
   );
   lawn.rotation.x = -Math.PI / 2;
   lawn.position.y = 0.03;
@@ -621,10 +953,10 @@ export function buildMumbaiCivicDistrict(
   // =========================================================
   const mlaComplex = new THREE.Group();
   mlaComplex.position.set(56, 0, 44);
-  const mlaFacade = createFacadeTexture('#E2E8F0', '#1E293B', '#475569', 4, 5, maxAniso);
+  const mlaPbr = createFacadePbrMaps('#E2E8F0', '#1E293B', '#475569', 4, 5, maxAniso, 53);
   const mlaBody = new THREE.Mesh(
-    new THREE.BoxGeometry(14, 11.5, 16),
-    new THREE.MeshStandardMaterial({ map: mlaFacade, roughness: 0.58, metalness: 0.1 })
+    attachUv2(new THREE.BoxGeometry(14, 11.5, 16)),
+    makeFacadePbrMat(mlaPbr, 0.85, 0.16)
   );
   mlaBody.position.y = 5.75;
   mlaBody.castShadow = true;
@@ -888,89 +1220,154 @@ export function buildMumbaiCivicDistrict(
     { x: 56, z: -126, w: 22, h: 24, d: 16, base: '#64748B', win: '#0F172A' },
   ];
 
-  blockSpecs.forEach((b) => {
-    const tex = createFacadeTexture(b.base, b.win, '#64748B', Math.max(3, Math.round(b.h / 3)), 5, maxAniso);
+  blockSpecs.forEach((b, bi) => {
+    const pbr = createFacadePbrMaps(b.base, b.win, '#64748B', Math.max(3, Math.round(b.h / 3)), 5, maxAniso, 61 + bi * 7);
     const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(b.w, b.h, b.d),
-      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65, metalness: 0.1 })
+      attachUv2(new THREE.BoxGeometry(b.w, b.h, b.d)),
+      makeFacadePbrMat(pbr, 0.82, 0.2)
     );
     mesh.position.set(b.x, b.h / 2, b.z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     cityGroup.add(mesh);
+    // Rooftop Art Deco parapet crown for richer Mumbai skyline silhouette
+    const crown = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w + 0.6, 0.75, b.d + 0.6),
+      new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.65, metalness: 0.15 })
+    );
+    crown.position.set(b.x, b.h + 0.35, b.z);
+    cityGroup.add(crown);
     if (Math.abs(b.x) < 108 && Math.abs(b.z) < 108) {
       addCollider(colliders, b.x, b.z, b.w / 2 + 0.4, b.d / 2 + 0.4);
     }
   });
 
   // =========================================================
-  // 9. INSTANCED PALM TREES & STREET LAMPS (Extended City)
+  // 9. MULTI-FROND PROCEDURAL PALM TREES & QUEEN'S NECKLACE LAMPS (Instanced)
   // =========================================================
   const treeCoords: [number, number][] = [];
   for (let z = -105; z <= 105; z += 15) {
-    treeCoords.push([-41, z]); // Marine Drive extended palms
+    treeCoords.push([-41, z]); // Marine Drive palms
     if (Math.abs(z) > 10 && Math.abs(z) < 70) treeCoords.push([-6, z]);
     if (Math.abs(z) < 65) treeCoords.push([81, z]);
   }
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 4.8, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#6B4F35', roughness: 0.9 });
-  const crownGeo = new THREE.ConeGeometry(2.2, 1.8, 7);
-  const crownMat = new THREE.MeshStandardMaterial({ color: '#2E6F40', roughness: 0.8 });
+  // Curved tapering palm trunk via TubeGeometry
+  const trunkCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.22, 1.8, 0.06),
+    new THREE.Vector3(0.45, 3.6, 0.1),
+    new THREE.Vector3(0.32, 5.15, 0.04),
+  ]);
+  const trunkGeo = new THREE.TubeGeometry(trunkCurve, 7, 0.21, 7, false);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#78573B', roughness: 0.92, metalness: 0.02 });
+  // Graceful arched palm frond blade geometry
+  const frondGeo = new THREE.PlaneGeometry(0.68, 2.55, 2, 5);
+  const fPos = frondGeo.attributes.position;
+  for (let vi = 0; vi < fPos.count; vi++) {
+    const fx = fPos.getX(vi);
+    const fy = fPos.getY(vi);
+    const t = (fy + 1.275) / 2.55; // 0 at base, 1 at tip
+    const taper = Math.sin(t * Math.PI * 0.92) * 0.9 + 0.12;
+    const archY = t * 1.9 - t * t * 1.45;
+    const droopZ = t * 2.25;
+    fPos.setXYZ(vi, fx * taper, archY, droopZ);
+  }
+  frondGeo.computeVertexNormals();
+  const frondMat = new THREE.MeshStandardMaterial({
+    color: '#2E7D44',
+    roughness: 0.72,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+  });
 
+  const frondsPerPalm = 7;
   const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCoords.length);
-  const crowns = new THREE.InstancedMesh(crownGeo, crownMat, treeCoords.length);
+  const fronds = new THREE.InstancedMesh(frondGeo, frondMat, treeCoords.length * frondsPerPalm);
   const dummy = new THREE.Object3D();
   const cColor = new THREE.Color();
 
   treeCoords.forEach(([tx, tz], i) => {
-    const scale = 0.88 + ((i * 19) % 25) / 100;
-    dummy.position.set(tx, 2.4 * scale, tz);
+    const scale = 0.88 + ((i * 19) % 28) / 100;
+    const yaw = i * 1.13;
+    dummy.position.set(tx, 0, tz);
     dummy.scale.set(scale, scale, scale);
-    dummy.rotation.y = i * 0.8;
+    dummy.rotation.set(0, yaw, 0);
     dummy.updateMatrix();
     trunks.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(tx, 5.1 * scale, tz);
-    dummy.updateMatrix();
-    crowns.setMatrixAt(i, dummy.matrix);
-    cColor.setHSL(0.35 + ((i % 5) - 2) * 0.015, 0.45, 0.3 + (i % 3) * 0.03);
-    crowns.setColorAt(i, cColor);
+    const crownX = tx + (Math.cos(yaw) * 0.32 - Math.sin(yaw) * 0.04) * scale;
+    const crownZ = tz + (-Math.sin(yaw) * 0.32 - Math.cos(yaw) * 0.04) * scale;
+    const crownY = 5.1 * scale;
+
+    for (let f = 0; f < frondsPerPalm; f++) {
+      dummy.position.set(crownX, crownY, crownZ);
+      dummy.rotation.set(0.08 + (f % 2) * 0.16, yaw + (f / frondsPerPalm) * Math.PI * 2, 0);
+      dummy.scale.setScalar(scale * (0.86 + (f % 3) * 0.09));
+      dummy.updateMatrix();
+      const idx = i * frondsPerPalm + f;
+      fronds.setMatrixAt(idx, dummy.matrix);
+      cColor.setHSL(0.34 + ((i + f) % 5) * 0.012, 0.48, 0.28 + ((i + f) % 3) * 0.045);
+      fronds.setColorAt(idx, cColor);
+    }
   });
   trunks.computeBoundingSphere();
-  crowns.computeBoundingSphere();
+  fronds.computeBoundingSphere();
   trunks.castShadow = true;
-  crowns.castShadow = true;
-  cityGroup.add(trunks, crowns);
+  fronds.castShadow = true;
+  cityGroup.add(trunks, fronds);
 
-  // Street Lamps ("Queen's Necklace" Marine Drive & Extended Avenues)
-  const lampCoords: [number, number][] = [];
+  // Iconic "Queen's Necklace" Curved Art Deco Street Lamps (Instanced Base, Pole, Arm & Glow Globe)
+  const lampCoords: { x: number; z: number; faceDir: number }[] = [];
   for (let z = -100; z <= 100; z += 20) {
-    lampCoords.push([-40.2, z], [-28, z], [5.5, z], [32, z], [68, z]);
+    lampCoords.push({ x: -40.2, z, faceDir: 1 });
+    lampCoords.push({ x: -28, z, faceDir: -1 });
+    lampCoords.push({ x: 5.5, z, faceDir: -1 });
+    lampCoords.push({ x: 32, z, faceDir: 1 });
+    lampCoords.push({ x: 68, z, faceDir: 1 });
   }
-  const poleGeo = new THREE.CylinderGeometry(0.08, 0.11, 4.5, 8);
-  const poleMat = new THREE.MeshStandardMaterial({ color: '#1E293B', metalness: 0.7, roughness: 0.3 });
-  const bulbGeo = new THREE.SphereGeometry(0.28, 8, 8);
+  const baseGeo = new THREE.CylinderGeometry(0.18, 0.28, 0.55, 8);
+  const poleGeo = new THREE.CylinderGeometry(0.075, 0.115, 4.45, 8);
+  const armGeo = new THREE.CylinderGeometry(0.045, 0.06, 1.35, 6);
+  const poleMat = new THREE.MeshStandardMaterial({ color: '#1B2533', metalness: 0.78, roughness: 0.28 });
+  const bulbGeo = new THREE.SphereGeometry(0.28, 10, 10);
   const bulbMat = new THREE.MeshStandardMaterial({
-    color: '#FEF3C7',
+    color: '#FFFBEB',
     emissive: '#FBBF24',
-    emissiveIntensity: 0.4,
-    roughness: 0.2,
+    emissiveIntensity: 0.45,
+    roughness: 0.18,
   });
+
+  const lampBases = new THREE.InstancedMesh(baseGeo, poleMat, lampCoords.length);
   const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampCoords.length);
+  const arms = new THREE.InstancedMesh(armGeo, poleMat, lampCoords.length);
   const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, lampCoords.length);
-  lampCoords.forEach(([lx, lz], i) => {
-    dummy.position.set(lx, 2.25, lz);
+
+  lampCoords.forEach(({ x: lx, z: lz, faceDir }, i) => {
+    dummy.position.set(lx, 0.28, lz);
     dummy.scale.set(1, 1, 1);
     dummy.rotation.set(0, 0, 0);
     dummy.updateMatrix();
+    lampBases.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(lx, 2.45, lz);
+    dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
-    dummy.position.set(lx, 4.65, lz);
+
+    dummy.position.set(lx + faceDir * 0.48, 4.82, lz);
+    dummy.rotation.set(0, 0, -faceDir * 1.15);
+    dummy.updateMatrix();
+    arms.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(lx + faceDir * 0.98, 4.96, lz);
+    dummy.rotation.set(0, 0, 0);
     dummy.updateMatrix();
     bulbs.setMatrixAt(i, dummy.matrix);
   });
+  lampBases.computeBoundingSphere();
   poles.computeBoundingSphere();
+  arms.computeBoundingSphere();
   bulbs.computeBoundingSphere();
-  cityGroup.add(poles, bulbs);
+  cityGroup.add(lampBases, poles, arms, bulbs);
 
   // =========================================================
   // 10. REAL BUILDABLE 3D MUMBAI INFRASTRUCTURE MEGA-PROJECTS
@@ -1269,8 +1666,12 @@ export function buildMumbaiCivicDistrict(
   };
 
   const setNightLightingFactor = (nightFactor: number) => {
-    bulbMat.emissiveIntensity = 0.35 + nightFactor * 2.6;
-    warmGlassMat.emissiveIntensity = 0.25 + nightFactor * 1.45;
+    bulbMat.emissiveIntensity = 0.42 + nightFactor * 3.1;
+    warmGlassMat.emissiveIntensity = 0.25 + nightFactor * 1.9;
+    const winIntensity = 0.04 + nightFactor * 1.65;
+    for (let i = 0; i < facadeEmissiveMats.length; i++) {
+      facadeEmissiveMats[i].emissiveIntensity = winIntensity;
+    }
   };
 
   return {

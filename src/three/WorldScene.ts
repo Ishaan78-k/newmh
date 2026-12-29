@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   buildLivingBungalowInterior,
   buildMumbaiCivicDistrict,
@@ -7,7 +6,16 @@ import {
   BuildingCollider,
   InfraNodePair,
   InteractiveZonePoint,
+  SeaShaderUniforms,
 } from './buildings';
+import {
+  AtmosphereVfxSystem,
+  createAtmosphereVfx,
+  createPostProcessingPipeline,
+  createSkySystem,
+  PostProcessingPipeline,
+  SkySystem,
+} from './graphics';
 import {
   animateHumanRig,
   CharacterMaterialCache,
@@ -369,7 +377,11 @@ export class MumbaiWorldEngine {
 
   private partyBannerMat!: THREE.MeshStandardMaterial;
   private partyTrimMat!: THREE.MeshStandardMaterial;
-  private seaUniforms!: { uTime: { value: number } };
+  private seaUniforms!: SeaShaderUniforms;
+  private skySystem?: SkySystem;
+  private postProcessing?: PostProcessingPipeline;
+  private atmosphereVfx?: AtmosphereVfxSystem;
+  private prevCamYaw = 0;
   private infrastructureNodes!: Record<InfrastructureProjectId, InfraNodePair>;
   private metroTrainGroup!: THREE.Group;
   private setCompoundSecurityVisuals!: (residenceClosed: boolean, hqClosed: boolean, cctvActive: boolean) => void;
@@ -641,39 +653,55 @@ export class MumbaiWorldEngine {
     const aspect = (this.container.clientWidth || window.innerWidth) / Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(52, aspect, 0.25, 520);
 
-    // Mandatory studio environment map via PMREMGenerator + RoomEnvironment
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmremGenerator.dispose();
+    // Procedural HDRI Sky Dome & PMREM Environment Reflections (per Day/Sunset/Night mood!)
+    this.skySystem = createSkySystem(this.renderer, this.scene, this.isSoftwareGl);
 
-    // Warm/Cool 3-Point Outdoor Lighting Rig (<= 3 shadow casters)
+    // Warm/Cool 3-Point Outdoor Lighting Rig (<= 3 shadow casters, soft 2048 shadows on GPU high)
     const hemi = new THREE.HemisphereLight('#BDE0FE', '#6B5B45', 0.88);
     hemi.position.set(0, 60, 0);
     this.hemiLight = hemi;
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight('#FFF1D6', 1.8);
+    const sun = new THREE.DirectionalLight('#FFF1D6', 1.85);
     sun.position.set(55, 78, 45);
     sun.castShadow = !this.isSoftwareGl;
-    sun.shadow.mapSize.width = 1024;
-    sun.shadow.mapSize.height = 1024;
+    const shadowSize = this.isSoftwareGl ? 512 : 2048;
+    sun.shadow.mapSize.width = shadowSize;
+    sun.shadow.mapSize.height = shadowSize;
+    sun.shadow.radius = 3.4;
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 240;
-    const d = 82;
+    sun.shadow.camera.far = 250;
+    const d = 88;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
     sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.02;
+    sun.shadow.bias = -0.00045;
+    sun.shadow.normalBias = 0.022;
     this.sunLight = sun;
     this.scene.add(sun);
     this.scene.add(sun.target);
 
-    const rim = new THREE.DirectionalLight('#93C5FD', 0.45);
+    const rim = new THREE.DirectionalLight('#93C5FD', 0.5);
     rim.position.set(-50, 30, -45);
     this.rimLight = rim;
     this.scene.add(rim);
+
+    // Atmospheric Particles, Coastal Sea Spray, Tire Dust & Volumetric Light Shafts
+    this.atmosphereVfx = createAtmosphereVfx(this.scene);
+
+    // GPU Post-Processing: UnrealBloom + Velocity Motion Blur + Color Grading + Vignette + OutputPass
+    const initW = this.container.clientWidth || window.innerWidth;
+    const initH = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.postProcessing = createPostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      initW,
+      initH,
+      this.isSoftwareGl
+    );
+    this.prevCamYaw = this.camYaw;
 
     // Procedural Textures
     const asphaltTex = createAsphaltTexture(this.maxAniso);
@@ -1717,35 +1745,69 @@ export class MumbaiWorldEngine {
 
   private applyTimeOfDayImmediate(mode: TimeOfDayMode): void {
     if (!this.scene || this.currentZone !== 'mumbai_city') return;
+    this.skySystem?.setMode(mode, this.scene);
+    this.atmosphereVfx?.setTimeOfDay(mode);
+    this.postProcessing?.setTimeOfDay(mode);
+
     if (mode === 'day') {
       this.scene.background = _skyDayColor.clone();
-      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0044);
+      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0042);
       if (this.sunLight) {
         this.sunLight.color.copy(_sunDayColor);
-        this.sunLight.intensity = 1.8;
+        this.sunLight.intensity = 1.85;
       }
       if (this.hemiLight) this.hemiLight.intensity = 0.88;
-      if (this.rimLight) this.rimLight.intensity = 0.45;
+      if (this.rimLight) this.rimLight.intensity = 0.5;
+      if (this.seaUniforms) {
+        this.seaUniforms.uSunDir.value.set(0.55, 0.68, 0.42).normalize();
+        this.seaUniforms.uSunColor.value.set('#FFF2CC');
+        this.seaUniforms.uSkyTop.value.set('#2B6CB0');
+        this.seaUniforms.uSkyHorizon.value.set('#CBE0F5');
+        this.seaUniforms.uDeepColor.value.set('#07334A');
+        this.seaUniforms.uShallowColor.value.set('#137A8A');
+        this.seaUniforms.uFogColor.value.set('#C7DCF0');
+        this.seaUniforms.uFogDensity.value = 0.0042;
+      }
       this.setNightLightingFactor?.(0);
     } else if (mode === 'sunset') {
       this.scene.background = _skySunsetColor.clone();
-      this.scene.fog = new THREE.FogExp2('#F59E6B', 0.0052);
+      this.scene.fog = new THREE.FogExp2('#E89A6B', 0.0048);
       if (this.sunLight) {
         this.sunLight.color.copy(_sunSunsetColor);
-        this.sunLight.intensity = 1.45;
+        this.sunLight.intensity = 1.55;
       }
-      if (this.hemiLight) this.hemiLight.intensity = 0.65;
-      if (this.rimLight) this.rimLight.intensity = 0.55;
-      this.setNightLightingFactor?.(0.55);
+      if (this.hemiLight) this.hemiLight.intensity = 0.68;
+      if (this.rimLight) this.rimLight.intensity = 0.58;
+      if (this.seaUniforms) {
+        this.seaUniforms.uSunDir.value.set(-0.78, 0.24, 0.56).normalize();
+        this.seaUniforms.uSunColor.value.set('#FFB366');
+        this.seaUniforms.uSkyTop.value.set('#1E3A5F');
+        this.seaUniforms.uSkyHorizon.value.set('#F48A5A');
+        this.seaUniforms.uDeepColor.value.set('#0B253A');
+        this.seaUniforms.uShallowColor.value.set('#2A6F7B');
+        this.seaUniforms.uFogColor.value.set('#E89A6B');
+        this.seaUniforms.uFogDensity.value = 0.0048;
+      }
+      this.setNightLightingFactor?.(0.62);
     } else {
       this.scene.background = _skyNightColor.clone();
-      this.scene.fog = new THREE.FogExp2('#091326', 0.0058);
+      this.scene.fog = new THREE.FogExp2('#091326', 0.0054);
       if (this.sunLight) {
         this.sunLight.color.copy(_sunNightColor);
-        this.sunLight.intensity = 0.55;
+        this.sunLight.intensity = 0.58;
       }
-      if (this.hemiLight) this.hemiLight.intensity = 0.42;
-      if (this.rimLight) this.rimLight.intensity = 0.62;
+      if (this.hemiLight) this.hemiLight.intensity = 0.46;
+      if (this.rimLight) this.rimLight.intensity = 0.65;
+      if (this.seaUniforms) {
+        this.seaUniforms.uSunDir.value.set(-0.4, 0.62, -0.35).normalize();
+        this.seaUniforms.uSunColor.value.set('#93C5FD');
+        this.seaUniforms.uSkyTop.value.set('#050B18');
+        this.seaUniforms.uSkyHorizon.value.set('#14243D');
+        this.seaUniforms.uDeepColor.value.set('#030B16');
+        this.seaUniforms.uShallowColor.value.set('#0A2538');
+        this.seaUniforms.uFogColor.value.set('#091326');
+        this.seaUniforms.uFogDensity.value = 0.0054;
+      }
       this.setNightLightingFactor?.(1.0);
     }
   }
@@ -1984,6 +2046,8 @@ export class MumbaiWorldEngine {
     if (zone === 'party_hq_interior') {
       this.playerPos.set(0, 0, 11.5);
       this.playerYaw = Math.PI;
+      if (this.skySystem) this.skySystem.mesh.visible = false;
+      this.atmosphereVfx?.setVisible(false);
       this.scene.background = new THREE.Color('#0F172A');
       this.scene.fog = new THREE.FogExp2('#0F172A', 0.008);
       this.targetCamDist = 12;
@@ -1991,11 +2055,15 @@ export class MumbaiWorldEngine {
     } else if (zone === 'living_bungalow_interior') {
       this.playerPos.set(0, 0, 10.5);
       this.playerYaw = Math.PI;
+      if (this.skySystem) this.skySystem.mesh.visible = false;
+      this.atmosphereVfx?.setVisible(false);
       this.scene.background = new THREE.Color('#E8DCCB');
       this.scene.fog = new THREE.FogExp2('#E8DCCB', 0.005);
       this.targetCamDist = 11.5;
       this.camDist = 11.5;
     } else {
+      if (this.skySystem) this.skySystem.mesh.visible = true;
+      this.atmosphereVfx?.setVisible(true);
       if (prevZone === 'living_bungalow_interior') {
         this.playerPos.set(-20.5, 0, 36.8);
         this.playerYaw = Math.PI;
@@ -2267,12 +2335,27 @@ export class MumbaiWorldEngine {
     } else if (quality === 'medium') {
       this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(dpr, 1.35));
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      if (this.sunLight) this.sunLight.castShadow = !this.isSoftwareGl;
+      if (this.sunLight) {
+        this.sunLight.castShadow = !this.isSoftwareGl;
+        this.sunLight.shadow.mapSize.set(1024, 1024);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
     } else {
       this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(dpr, 2));
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      if (this.sunLight) this.sunLight.castShadow = !this.isSoftwareGl;
+      if (this.sunLight) {
+        this.sunLight.castShadow = !this.isSoftwareGl;
+        this.sunLight.shadow.mapSize.set(this.isSoftwareGl ? 512 : 2048, this.isSoftwareGl ? 512 : 2048);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
     }
+    this.postProcessing?.setQuality(quality, this.isSoftwareGl);
+    this.atmosphereVfx?.setQuality(quality);
+    const rw = this.container.clientWidth || window.innerWidth;
+    const rh = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.postProcessing?.setSize(rw, rh);
   }
 
   public syncSecurityTelemetry(
@@ -2355,8 +2438,7 @@ export class MumbaiWorldEngine {
     if (this.currentZone !== 'mumbai_city') {
       this.setWorldZone('mumbai_city');
     } else {
-      this.scene.background = new THREE.Color('#C7DCF0');
-      this.scene.fog = new THREE.FogExp2('#C7DCF0', 0.0048);
+      this.applyTimeOfDayImmediate(this.timeOfDay);
     }
 
     // Place player on foot right in view of MLA/MP Office entrance courtyard
@@ -2870,6 +2952,7 @@ export class MumbaiWorldEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.postProcessing?.setSize(w, h);
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -3432,6 +3515,23 @@ export class MumbaiWorldEngine {
     if (this.seaUniforms) {
       this.seaUniforms.uTime.value = elapsed;
     }
+    this.skySystem?.update(elapsed, this.camera.position);
+    this.atmosphereVfx?.update(
+      dt,
+      elapsed,
+      this.vipPos,
+      this.vipSpeed,
+      this.vipYaw,
+      this.vehiclePhase === 'driving'
+    );
+    // Subtle motion blur intensity driven by VIP speed and rapid camera rotation
+    const speedBlur = this.vehiclePhase === 'driving' ? Math.max(0, (Math.abs(this.vipSpeed) - 8) / 22) : 0;
+    const yawDelta = Math.abs(this.camYaw - this.prevCamYaw) / Math.max(0.001, dt);
+    const turnBlur = Math.min(0.45, Math.max(0, (yawDelta - 1.6) * 0.14));
+    this.prevCamYaw = this.camYaw;
+    const motionAmt = this.titlePanMode ? 0 : Math.min(0.85, speedBlur * 0.72 + turnBlur);
+    this.postProcessing?.updateMotion(motionAmt, Math.sin(this.camYaw - this.vipYaw) * 0.35, -0.15 * speedBlur);
+
     if (this.metroCompleted && this.metroTrainGroup) {
       this.metroTrainGroup.position.z = Math.sin(elapsed * 0.28) * 46;
     }
@@ -5425,7 +5525,11 @@ export class MumbaiWorldEngine {
       const elapsed = this.clock.getElapsedTime();
       try {
         this.updateSimulation(dt, elapsed);
-        this.renderer.render(this.scene, this.camera);
+        if (this.postProcessing && this.postProcessing.enabled) {
+          this.postProcessing.render();
+        } else {
+          this.renderer.render(this.scene, this.camera);
+        }
       } catch (err) {
         console.warn('World frame skipped safely:', err);
       }
@@ -5449,6 +5553,10 @@ export class MumbaiWorldEngine {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
+
+    this.postProcessing?.dispose();
+    this.skySystem?.dispose();
+    this.atmosphereVfx?.dispose();
 
     if (this.renderer) {
       const dom = this.renderer.domElement;

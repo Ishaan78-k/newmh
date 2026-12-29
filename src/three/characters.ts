@@ -60,6 +60,66 @@ export function createCharacterMaterialCache(): CharacterMaterialCache {
   return new Map<string, THREE.MeshStandardMaterial>();
 }
 
+let _sharedFabricNormal: THREE.CanvasTexture | null = null;
+let _sharedFabricRough: THREE.CanvasTexture | null = null;
+
+function getSharedFabricMaps(): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  if (_sharedFabricNormal && _sharedFabricRough) {
+    return { normalMap: _sharedFabricNormal, roughnessMap: _sharedFabricRough };
+  }
+  const size = 64;
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = size;
+  nCanvas.height = size;
+  const nCtx = nCanvas.getContext('2d')!;
+  const nImg = nCtx.createImageData(size, size);
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d')!;
+  const rImg = rCtx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const wx = Math.sin(x * 1.65) * 0.5 + 0.5;
+      const wy = Math.cos(y * 1.65) * 0.5 + 0.5;
+      const weave = ((Math.floor(x / 2) + Math.floor(y / 2)) & 1) === 0 ? wx : wy;
+      const dx = Math.cos(x * 1.65) * 28;
+      const dy = -Math.sin(y * 1.65) * 28;
+      nImg.data[idx] = Math.max(0, Math.min(255, Math.round(128 + dx)));
+      nImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy)));
+      nImg.data[idx + 2] = 248;
+      nImg.data[idx + 3] = 255;
+
+      const rv = Math.round(186 + weave * 56);
+      rImg.data[idx] = rv;
+      rImg.data[idx + 1] = rv;
+      rImg.data[idx + 2] = rv;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  _sharedFabricNormal = new THREE.CanvasTexture(nCanvas);
+  _sharedFabricNormal.colorSpace = THREE.NoColorSpace;
+  _sharedFabricNormal.wrapS = THREE.RepeatWrapping;
+  _sharedFabricNormal.wrapT = THREE.RepeatWrapping;
+  _sharedFabricNormal.repeat.set(3, 3);
+  _sharedFabricNormal.needsUpdate = true;
+
+  _sharedFabricRough = new THREE.CanvasTexture(rCanvas);
+  _sharedFabricRough.colorSpace = THREE.NoColorSpace;
+  _sharedFabricRough.wrapS = THREE.RepeatWrapping;
+  _sharedFabricRough.wrapT = THREE.RepeatWrapping;
+  _sharedFabricRough.repeat.set(3, 3);
+  _sharedFabricRough.needsUpdate = true;
+
+  return { normalMap: _sharedFabricNormal, roughnessMap: _sharedFabricRough };
+}
+
 function getCachedMaterial(
   cache: CharacterMaterialCache | undefined,
   key: string,
@@ -103,27 +163,48 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
   const s = opts.scale ?? 1;
   group.scale.setScalar(s);
   const mc = opts.materialCache;
+  const fabricMaps = getSharedFabricMaps();
 
   const skinMat = getCachedMaterial(mc, `skin:${opts.skinColor}`, () =>
-    new THREE.MeshStandardMaterial({ color: opts.skinColor, roughness: 0.68, metalness: 0.02 })
+    new THREE.MeshPhysicalMaterial({
+      color: opts.skinColor,
+      roughness: 0.54,
+      metalness: 0.02,
+      sheen: 0.22,
+      sheenRoughness: 0.65,
+      sheenColor: new THREE.Color('#FFD7BA'),
+    })
   );
   const hairMat = getCachedMaterial(mc, 'hair:#18181B', () =>
-    new THREE.MeshStandardMaterial({ color: '#18181B', roughness: 0.85, metalness: 0.04 })
+    new THREE.MeshPhysicalMaterial({
+      color: '#18181B',
+      roughness: 0.62,
+      metalness: 0.06,
+      sheen: 0.35,
+      sheenRoughness: 0.45,
+      sheenColor: new THREE.Color('#3F3F46'),
+    })
   );
   const eyeWhiteMat = getCachedMaterial(mc, 'eyeWhite', () =>
-    new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.25 })
+    new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.16, metalness: 0.04 })
   );
   const pupilMat = getCachedMaterial(mc, 'pupil', () =>
-    new THREE.MeshStandardMaterial({ color: '#09090B', roughness: 0.15 })
+    new THREE.MeshStandardMaterial({ color: '#09090B', roughness: 0.08, metalness: 0.12 })
   );
   const metalSilverMat = getCachedMaterial(mc, 'metalSilver', () =>
-    new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.2, metalness: 0.9 })
+    new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.16, metalness: 0.94 })
   );
   const brassMat = getCachedMaterial(mc, 'brass', () =>
-    new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.25, metalness: 0.85 })
+    new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.2, metalness: 0.9 })
   );
   const leatherBlackMat = getCachedMaterial(mc, 'leatherBlack', () =>
-    new THREE.MeshStandardMaterial({ color: '#111318', roughness: 0.35, metalness: 0.15 })
+    new THREE.MeshPhysicalMaterial({
+      color: '#111318',
+      roughness: 0.28,
+      metalness: 0.18,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.35,
+    })
   );
 
   let upperMat: THREE.MeshStandardMaterial;
@@ -132,49 +213,109 @@ export function createHumanCharacter(opts: HumanCharacterOptions): HumanRig {
 
   if (archetype === 'main_leader') {
     upperMat = getCachedMaterial(mc, `mainLeaderUpper:${opts.kurtaTexture ? 'tex' : 'flat'}`, () =>
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: opts.kurtaTexture ? '#FFFFFF' : '#877B5B',
         map: opts.kurtaTexture,
-        roughness: 0.84,
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughnessMap: fabricMaps.roughnessMap,
+        roughness: 0.92,
         metalness: 0.03,
+        sheen: 0.48,
+        sheenRoughness: 0.65,
+        sheenColor: new THREE.Color('#E7DFC8'),
       })
     );
     lowerMat = upperMat;
     trouserMat = getCachedMaterial(mc, 'trouser:#F8FAFC', () =>
-      new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.72, metalness: 0.02 })
+      new THREE.MeshPhysicalMaterial({
+        color: '#F8FAFC',
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughness: 0.78,
+        metalness: 0.02,
+        sheen: 0.3,
+        sheenRoughness: 0.7,
+      })
     );
   } else if (archetype === 'police_officer') {
     upperMat = getCachedMaterial(mc, `policeUpper:${opts.uniformTexture ? 'tex' : 'flat'}`, () =>
       new THREE.MeshStandardMaterial({
         color: opts.uniformTexture ? '#FFFFFF' : '#141923',
         map: opts.uniformTexture,
-        roughness: 0.68,
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.38, 0.38),
+        roughnessMap: fabricMaps.roughnessMap,
+        roughness: 0.78,
         metalness: 0.08,
       })
     );
     lowerMat = getCachedMaterial(mc, 'policeLower:#0F131C', () =>
-      new THREE.MeshStandardMaterial({ color: '#0F131C', roughness: 0.72, metalness: 0.06 })
+      new THREE.MeshStandardMaterial({
+        color: '#0F131C',
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.3, 0.3),
+        roughness: 0.72,
+        metalness: 0.06,
+      })
     );
     trouserMat = lowerMat;
   } else if (archetype === 'military_soldier') {
     upperMat = getCachedMaterial(mc, 'milUpper', () =>
-      new THREE.MeshStandardMaterial({ color: '#4B5D3F', roughness: 0.78, metalness: 0.08 })
+      new THREE.MeshStandardMaterial({
+        color: '#4B5D3F',
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.82,
+        metalness: 0.08,
+      })
     );
     lowerMat = getCachedMaterial(mc, 'milLower', () =>
-      new THREE.MeshStandardMaterial({ color: '#37462E', roughness: 0.82, metalness: 0.08 })
+      new THREE.MeshStandardMaterial({
+        color: '#37462E',
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.42, 0.42),
+        roughness: 0.85,
+        metalness: 0.08,
+      })
     );
     trouserMat = getCachedMaterial(mc, 'milTrouser', () =>
-      new THREE.MeshStandardMaterial({ color: '#3A4A30', roughness: 0.82, metalness: 0.06 })
+      new THREE.MeshStandardMaterial({
+        color: '#3A4A30',
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.35, 0.35),
+        roughness: 0.84,
+        metalness: 0.06,
+      })
     );
   } else {
     upperMat = getCachedMaterial(mc, `shirt:${opts.shirtColor}`, () =>
-      new THREE.MeshStandardMaterial({ color: opts.shirtColor, roughness: 0.78, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        color: opts.shirtColor,
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughnessMap: fabricMaps.roughnessMap,
+        roughness: 0.88,
+        metalness: 0.04,
+      })
     );
     lowerMat = getCachedMaterial(mc, `jacket:${opts.jacketColor}`, () =>
-      new THREE.MeshStandardMaterial({ color: opts.jacketColor, roughness: 0.65, metalness: 0.08 })
+      new THREE.MeshStandardMaterial({
+        color: opts.jacketColor,
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.35, 0.35),
+        roughness: 0.68,
+        metalness: 0.08,
+      })
     );
     trouserMat = getCachedMaterial(mc, `trouser:${opts.trouserColor}`, () =>
-      new THREE.MeshStandardMaterial({ color: opts.trouserColor, roughness: 0.8, metalness: 0.05 })
+      new THREE.MeshStandardMaterial({
+        color: opts.trouserColor,
+        normalMap: fabricMaps.normalMap,
+        normalScale: new THREE.Vector2(0.28, 0.28),
+        roughness: 0.82,
+        metalness: 0.05,
+      })
     );
   }
 
